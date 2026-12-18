@@ -1,0 +1,137 @@
+{
+  "metadata": {
+    "corridor": "North Hyderabad Regional-Urban Benchmark (GDK -> Alwal -> Secunderabad/Suchitra -> Gandimaisamma)",
+    "sources": [
+      "HMRL Open Data (GTFS Metro stations)",
+      "TGSRTC Open Data / India_GTFS mirror (City routes 24S/273, Alwal/Suchitra/JBS stops)",
+      "Published TGSRTC regional trunk timetable assumptions (GDK -> Alwal -> JBS)"
+    ],
+    "default_trunk_fare_inr": 430
+  },
+  "stops": [
+    {
+      "id": "GDK",
+      "name": "Godavarikhani Bus Stand",
+      "lat": 18.7485,
+      "lon": 79.5125,
+      "role": "origin",
+      "modes": ["TGSRTC Regional Trunk"],
+      "is_official_gtfs": false
+    },
+    {
+      "id": "SHMP",
+      "name": "Shamirpet X Roads",
+      "lat": 17.5936,
+      "lon": 78.5720,
+      "role": "trunk_stop",
+      "modes": ["TGSRTC Regional Trunk", "TGSRTC City"],
+      "is_official_gtfs": true
+    },
+    {
+      "id": "ALWL",
+      "name": "Alwal (Rythu Bazar / Junction)",
+      "lat": 17.5015,
+      "lon": 78.5048,
+      "role": "transfer_hub",
+      "modes": ["TGSRTC Regional Trunk", "TGSRTC 24S/273", "MMTS Alwal", "RideCheap"],
+      "is_official_gtfs": true
+    },
+    {
+      "id": "SUCH",
+      "name": "Suchitra Junction",
+      "lat": 17.5047,
+      "lon": 78.4728,
+      "role": "transfer_hub",
+      "modes": ["TGSRTC City Ordinary", "TGSRTC Metro Express 24S", "RideCheap"],
+      "is_official_gtfs": true
+    },
+    {
+      "id": "SEC",
+      "name": "Secunderabad / JBS",
+      "lat": 17.4483,
+      "lon": 78.4983,
+      "role": "transfer_hub",
+      "modes": ["TGSRTC Regional Trunk", "HMRL Metro JBS", "TGSRTC City", "MMTS"],
+      "is_official_gtfs": true
+    },
+    {
+      "id": "GDM",
+      "name": "Gandimaisamma X Roads",
+      "lat": 17.5476,
+      "lon": 78.4041,
+      "role": "destination",
+      "modes": ["TGSRTC 24S/273", "TGSRTC City", "RideCheap"],
+      "is_official_gtfs": true
+    }
+  ],
+  "segments": [
+    {
+      "from_id": "GDK",
+      "to_id": "SHMP",
+      "distance_km": 172.0,
+      "base_duration_min": 210.0,
+      "route_label": "TGSRTC Super Luxury / Express (SH-1)",
+      "service_type": "trunk",
+      "fare_inr": 0
+    },
+    {
+      "from_id": "SHMP",
+      "to_id": "ALWL",
+      "distance_km": 14.2,
+      "base_duration_min": 24.0,
+      "route_label": "TGSRTC Trunk Approach",
+      "service_type": "trunk",
+      "fare_inr": 0
+    },
+    {
+      "from_id": "ALWL",
+      "to_id": "SEC",
+      "distance_km": 8.4,
+      "base_duration_min": 18.0,
+      "route_label": "Trunk continuation via Tirumalagiri / JBS",
+      "service_type": "trunk",
+      "fare_inr": 0
+    },
+    {
+      "from_id": "SEC",
+      "to_id": "GDM",
+      "distance_km": 18.6,
+      "base_duration_min": 26.0,
+      "route_label": "TGSRTC City / Metro Express via Bowenpally",
+      "service_type": "metro_express",
+      "fare_inr": 50
+    },
+    {
+      "from_id": "ALWL",
+      "to_id": "GDM",
+      "distance_km": 13.8,
+      "base_duration_min": 34.0,
+      "route_label": "TGSRTC 24S/273 Lateral Link / RideCheap",
+      "service_type": "metro_express",
+      "fare_inr": 40
+    },
+    {
+      "from_id": "ALWL",
+      "to_id": "SUCH",
+      "distance_km": 4.2,
+      "base_duration_min": 11.0,
+      "route_label": "TGSRTC City Ordinary (Alwal -> Suchitra)",
+      "service_type": "ordinary",
+      "fare_inr": 20
+    },
+    {
+      "from_id": "SUCH",
+      "to_id": "GDM",
+      "distance_km": 10.1,
+      "base_duration_min": 22.0,
+      "route_label": "TGSRTC 24S/273 (Suchitra -> Gandimaisamma)",
+      "service_type": "metro_express",
+      "fare_inr": 40
+    }
+  ],
+  "tgsrtc_stage_slabs": {
+    "ordinary": {"min_fare": 15, "max_fare": 50},
+    "metro_express": {"min_fare": 15, "max_fare": 60},
+    "deluxe": {"min_fare": 15, "max_fare": 70}
+  }
+}

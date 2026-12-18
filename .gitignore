@@ -1,0 +1,40 @@
+# Secrets & environment
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+frontend/.vite/
+*.tsbuildinfo
+playwright-report/
+test-results/
+
+# AWS SAM
+.aws-sam/
+samconfig.toml
+
+# AI / Graphify / GSD local caches
+.graphify/
+graphify-out/
+.planning/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

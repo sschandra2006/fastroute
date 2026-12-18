@@ -1,0 +1,25 @@
+[project]
+name = "fastroute-backend"
+version = "0.1.0"
+description = "Fast Route + RideCheap optimization API for North Hyderabad transit corridors"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+
+[tool.mypy]
+python_version = "3.13"
+mypy_path = "src"
+explicit_package_bases = true
+strict = true
+warn_unused_ignores = true
+ignore_missing_imports = true

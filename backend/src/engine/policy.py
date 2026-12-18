@@ -1,0 +1,100 @@
+"""Anti-flapping hysteresis gate and stranded-passenger safety guard."""
+
+from __future__ import annotations
+
+from config import Settings
+from models import RideCheapQuote, RouteOption, SwitchDecision
+
+
+def evaluate_switch_policy(
+    baseline: RouteOption,
+    alternatives: list[RouteOption],
+    ridecheap_options: list[RideCheapQuote],
+    max_extra_budget: float,
+    settings: Settings,
+) -> SwitchDecision:
+    """Decide whether to recommend an early switch using hysteresis and budget guards."""
+    affordable = [
+        opt for opt in alternatives if opt.cost.extra_cost_inr <= max_extra_budget
+    ]
+    if not affordable:
+        return SwitchDecision(
+            should_switch=False,
+            headline="Stay on Trunk Bus — Alternatives exceed extra budget",
+            reason=(
+                f"No switch option fits within your ₹{int(round(max_extra_budget))} "
+                "extra budget cap."
+            ),
+            net_minutes_saved=0.0,
+            catch_probability=baseline.catch_probability,
+        )
+
+    # Prefer highest net minutes saved with reliable catch probability or RideCheap backup.
+    affordable.sort(
+        key=lambda o: (
+            o.minutes_saved_vs_baseline,
+            o.catch_probability,
+            -o.cost.total_cost_inr,
+        ),
+        reverse=True,
+    )
+    best = affordable[0]
+
+    cheapest_backup = ridecheap_options[0] if ridecheap_options else None
+    has_budget_backup = (
+        cheapest_backup is not None
+        and cheapest_backup.estimated_fare_inr <= max_extra_budget
+    )
+    passes_reliability = (
+        best.catch_probability >= settings.hysteresis_min_catch_prob or has_budget_backup
+    )
+    passes_savings = best.minutes_saved_vs_baseline >= settings.hysteresis_min_savings_min
+
+    if not passes_savings:
+        return SwitchDecision(
+            should_switch=False,
+            recommended_stop_id=None,
+            recommended_stop_name=None,
+            headline="Stay on Trunk Bus — Savings below 15 min threshold",
+            reason=(
+                f"Best alternative ({best.name}) only saves "
+                f"{best.minutes_saved_vs_baseline:.0f} min; hysteresis gate suppresses "
+                "switches under 15 min."
+            ),
+            net_minutes_saved=max(0.0, best.minutes_saved_vs_baseline),
+            catch_probability=best.catch_probability,
+            cost_per_minute_saved=best.cost.cost_per_minute_saved,
+            recommended_option_id=baseline.id,
+        )
+
+    if not passes_reliability:
+        return SwitchDecision(
+            should_switch=False,
+            recommended_stop_id=None,
+            recommended_stop_name=None,
+            headline="Stay on Trunk Bus — Stranded-passenger guard triggered",
+            reason=(
+                f"Onward bus survival P(catch)={best.catch_probability:.0%} is below 80% "
+                "and no RideCheap backup fits your budget."
+            ),
+            net_minutes_saved=best.minutes_saved_vs_baseline,
+            catch_probability=best.catch_probability,
+            cost_per_minute_saved=best.cost.cost_per_minute_saved,
+            recommended_option_id=baseline.id,
+        )
+
+    return SwitchDecision(
+        should_switch=True,
+        recommended_stop_id="ALWL",
+        recommended_stop_name="Alwal (Rythu Bazar / Junction)",
+        headline=f"Alight at Alwal → Save {best.minutes_saved_vs_baseline:.0f} min",
+        reason=(
+            f"Switch via {best.name} avoids Secunderabad bottleneck "
+            f"(P(catch)={best.catch_probability:.0%}, ₹{best.cost.total_cost_inr:.0f} total)."
+        ),
+        net_minutes_saved=best.minutes_saved_vs_baseline,
+        catch_probability=best.catch_probability,
+        cost_per_minute_saved=best.cost.cost_per_minute_saved,
+        recommended_option_id=best.id,
+        fallback_ridecheap=cheapest_backup if has_budget_backup else None,
+    )

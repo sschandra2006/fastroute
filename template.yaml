@@ -1,0 +1,128 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: Fast Route + RideCheap serverless backend (API Gateway, Lambda, S3, DynamoDB, EventBridge, SNS)
+
+Parameters:
+  TomTomApiKey:
+    Type: String
+    NoEcho: true
+    Default: ""
+  CorsOrigins:
+    Type: String
+    Default: "http://localhost:5173"
+
+Globals:
+  Function:
+    Runtime: python3.13
+    Timeout: 15
+    MemorySize: 256
+    Architectures:
+      - x86_64
+    Environment:
+      Variables:
+        TOMTOM_API_KEY: !Ref TomTomApiKey
+        FASTROUTE_S3_BUCKET: !Ref CorridorDataBucket
+        FASTROUTE_CORRIDOR_S3_KEY: corridor_graph.json
+        FASTROUTE_DDB_TABLE: !Ref FastRouteStateTable
+        FASTROUTE_SNS_TOPIC_ARN: !Ref SwitchAlertsTopic
+        CORS_ORIGINS: !Ref CorsOrigins
+        PYTHONPATH: /var/task/src
+
+Resources:
+  CorridorDataBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  FastRouteStateTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: FastRouteState
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
+
+  SwitchAlertsTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: FastRouteSwitchAlerts
+
+  FastRouteHttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        AllowOrigins:
+          - "*"
+        AllowMethods:
+          - GET
+          - POST
+          - OPTIONS
+        AllowHeaders:
+          - Content-Type
+          - Authorization
+
+  FastRouteApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/
+      Handler: src.main.handler
+      Policies:
+        - S3ReadPolicy:
+            BucketName: !Ref CorridorDataBucket
+        - DynamoDBCrudPolicy:
+            TableName: !Ref FastRouteStateTable
+      Events:
+        ApiProxy:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FastRouteHttpApi
+            Path: /{proxy+}
+            Method: ANY
+        ApiRoot:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FastRouteHttpApi
+            Path: /
+            Method: GET
+
+  FastRouteMonitorFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/
+      Handler: src.monitor_handler.handler
+      Policies:
+        - S3ReadPolicy:
+            BucketName: !Ref CorridorDataBucket
+        - DynamoDBCrudPolicy:
+            TableName: !Ref FastRouteStateTable
+        - SNSPublishMessagePolicy:
+            TopicName: !GetAtt SwitchAlertsTopic.TopicName
+      Events:
+        CorridorSchedule:
+          Type: Schedule
+          Properties:
+            Schedule: rate(20 minutes)
+            Description: Periodic Fast Route corridor health evaluation (respects TomTom daily quota)
+            Enabled: true
+
+Outputs:
+  ApiUrl:
+    Description: Live HTTP API Gateway endpoint for the Fast Route frontend
+    Value: !Sub "https://${FastRouteHttpApi}.execute-api.${AWS::Region}.amazonaws.com"
+  CorridorBucketName:
+    Value: !Ref CorridorDataBucket
+  StateTableName:
+    Value: !Ref FastRouteStateTable
+  AlertsTopicArn:
+    Value: !Ref SwitchAlertsTopic
