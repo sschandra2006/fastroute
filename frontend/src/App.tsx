@@ -1,44 +1,78 @@
 import { useEffect, useState } from "react";
-import { BusFront, Luggage, Moon, Shield, Ticket } from "lucide-react";
+import { ArrowUpDown, LocateFixed } from "lucide-react";
 import { MapCanvas } from "./components/MapCanvas";
+import { PlaceInput } from "./components/PlaceInput";
 import { RideCheapModal } from "./components/RideCheapModal";
 import { RouteCards } from "./components/RouteCards";
-import { SwitchBanner } from "./components/SwitchBanner";
-import { evaluateJourney } from "./lib/api";
-import type { OptimizeRequest, OptimizeResponse } from "./types/api";
+import { RouteDetailModal } from "./components/RouteDetailModal";
+import { evaluateJourney, fetchNearestStop, formatCostRange } from "./lib/api";
+import type { OptimizeRequest, OptimizeResponse, PlacePoint } from "./types/api";
 
-const INITIAL_REQUEST: OptimizeRequest = {
-  origin_id: "GDK",
-  destination_id: "GDM",
-  trunk_ticket_paid: 430,
-  mahalakshmi_eligible: false,
-  max_extra_budget: 250,
-  luggage_mode: false,
-  night_safety: false,
-  simulated_fog_level: "none",
-  simulated_traffic_delay_min: 0,
+const DEFAULT_ORIGIN: PlacePoint = {
+  id: "GDK",
+  name: "Godavarikhani Bus Stand",
+  lat: 18.7485,
+  lon: 79.5125,
+  address: "TGSRTC Regional Trunk",
+};
+
+const DEFAULT_DEST: PlacePoint = {
+  id: "GDM",
+  name: "Gandimaisamma X Roads",
+  lat: 17.5476,
+  lon: 78.4041,
+  address: "TGSRTC 24S/273 · City · RideCheap",
 };
 
 export function App() {
-  const [req, setReq] = useState<OptimizeRequest>(INITIAL_REQUEST);
+  const [originPlace, setOriginPlace] = useState<PlacePoint>(DEFAULT_ORIGIN);
+  const [destPlace, setDestPlace] = useState<PlacePoint>(DEFAULT_DEST);
+
   const [data, setData] = useState<OptimizeResponse | null>(null);
-  const [selectedRouteId, setSelectedRouteId] = useState<string>("direct_lateral");
+  const [selectedRouteId, setSelectedRouteId] = useState<string>("ridecheap_switch");
+  const [detailRouteId, setDetailRouteId] = useState<string | null>(null);
+  const [focusedHopStep, setFocusedHopStep] = useState<number | null>(null);
+  const [navigating, setNavigating] = useState(false);
+  const [drawerRouteId, setDrawerRouteId] = useState<string | null>(null);
   const [rideCheapOpen, setRideCheapOpen] = useState(false);
+  const [locating, setLocating] = useState(false);
+  const [gpsStatus, setGpsStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
+    const sameStop = originPlace.id !== "CUSTOM" && originPlace.id === destPlace.id;
+    const sameCoords =
+      Math.abs(originPlace.lat - destPlace.lat) < 0.001 &&
+      Math.abs(originPlace.lon - destPlace.lon) < 0.001;
+
+    if (sameStop || sameCoords) {
+      setError("From and To places must be different.");
+      return;
+    }
+
+    const req: OptimizeRequest = {
+      origin_id: originPlace.id,
+      destination_id: destPlace.id,
+      origin_place: originPlace,
+      destination_place: destPlace,
+      trunk_ticket_paid: 0,
+      mahalakshmi_eligible: false,
+      max_extra_budget: 500,
+      luggage_mode: false,
+      night_safety: false,
+    };
+
     let cancelled = false;
     setLoading(true);
-    const isSimulated =
-      req.simulated_fog_level !== "none" || req.simulated_traffic_delay_min > 0;
-    evaluateJourney(req, isSimulated)
+    evaluateJourney(req, false)
       .then((res) => {
         if (cancelled) return;
         setData(res);
         setError(null);
-        if (res.switch_decision.recommended_option_id) {
-          setSelectedRouteId(res.switch_decision.recommended_option_id);
+        if (res.routes.length > 0) {
+          setSelectedRouteId(res.routes[0].id);
+          setFocusedHopStep(null);
         }
       })
       .catch((err: unknown) => {
@@ -53,182 +87,258 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [req]);
+  }, [originPlace, destPlace]);
+
+  const swapStops = () => {
+    const prevOrigin = originPlace;
+    setOriginPlace(destPlace);
+    setDestPlace(prevOrigin);
+  };
+
+  const handleUseMyLocation = () => {
+    if (!navigator.geolocation) {
+      setGpsStatus("Geolocation unavailable in this browser.");
+      return;
+    }
+    setLocating(true);
+    setGpsStatus("Finding nearest stop…");
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        try {
+          const nearest = await fetchNearestStop(pos.coords.latitude, pos.coords.longitude);
+          const stop = nearest.nearest_stop.stop;
+          const [lowEta, highEta] = nearest.nearest_stop.eta_range_min;
+          setGpsStatus(
+            `Nearest: ${stop.name.split(" (")[0]} (${nearest.nearest_stop.road_km} km · ${lowEta}–${highEta} min)`,
+          );
+          setOriginPlace({
+            id: stop.id,
+            name: stop.name,
+            lat: stop.lat,
+            lon: stop.lon,
+            address: stop.modes.join(" · "),
+          });
+          if (destPlace.id === stop.id) {
+            setDestPlace(
+              stop.id === "GDM"
+                ? {
+                    id: "ALWL",
+                    name: "Alwal (Rythu Bazar / Junction)",
+                    lat: 17.5015,
+                    lon: 78.5048,
+                    address: "Transfer hub",
+                  }
+                : DEFAULT_DEST,
+            );
+          }
+        } catch {
+          setGpsStatus("Could not resolve nearest stop.");
+        } finally {
+          setLocating(false);
+        }
+      },
+      () => {
+        setGpsStatus("Location permission denied.");
+        setLocating(false);
+      },
+      { enableHighAccuracy: true, timeout: 6000 },
+    );
+  };
+
+  const selectedRoute =
+    data?.routes.find((r) => r.id === selectedRouteId) ?? data?.routes[0] ?? null;
+
+  const detailRoute =
+    detailRouteId !== null
+      ? (data?.routes.find((r) => r.id === detailRouteId) ?? null)
+      : null;
+
+  const activeDropGroup =
+    selectedRoute?.drop_ridecheap_groups?.[0] ?? data?.ridecheap_groups?.[0] ?? null;
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
-      <header className="border-b border-slate-800/80 bg-slate-950/90 backdrop-blur">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-4 sm:px-6">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500 text-slate-950">
-              <BusFront className="h-5 w-5" />
-            </div>
-            <div>
-              <h1 className="text-lg font-bold tracking-tight text-white">
-                Fast Route <span className="text-emerald-400">+ RideCheap</span>
-              </h1>
-              <p className="text-xs text-slate-400">
-                North Hyderabad Regional–Urban Mid-Journey Switch Optimizer
-              </p>
-            </div>
+    <div className="flex h-screen flex-col overflow-hidden bg-white text-slate-900 lg:flex-row">
+      {/* Map Region */}
+      <div className="relative h-[40vh] w-full shrink-0 lg:order-2 lg:h-full lg:flex-1">
+        {data ? (
+          <MapCanvas
+            stops={data.stops}
+            routes={data.routes}
+            selectedRouteId={selectedRouteId}
+            focusedHopStep={focusedHopStep}
+            navigating={navigating}
+            onToggleNavigate={() => setNavigating((v) => !v)}
+            onSelectHop={setFocusedHopStep}
+          />
+        ) : (
+          <div className="flex h-full items-center justify-center bg-slate-100 text-xs text-slate-500">
+            Loading map…
           </div>
+        )}
+      </div>
+
+      {/* Main Sheet */}
+      <aside className="relative z-10 -mt-4 flex flex-1 flex-col overflow-hidden rounded-t-3xl border-t border-slate-200 bg-white shadow-lg lg:order-1 lg:mt-0 lg:w-[440px] lg:flex-none lg:rounded-none lg:border-t-0 lg:border-r lg:shadow-none">
+        <div className="flex justify-center pt-2 lg:hidden">
+          <span className="h-1 w-10 rounded-full bg-slate-300" />
+        </div>
+
+        {/* Compact Single-Line Typographic Header (No icon/logo) */}
+        <header className="flex items-center justify-between border-b border-slate-100 px-4 py-2">
+          <h1 className="flex items-baseline gap-1 text-lg font-extrabold tracking-tight leading-none">
+            <span className="text-green-600">Fast</span>
+            <span className="text-slate-950">Route</span>
+          </h1>
 
           <button
             type="button"
-            onClick={() =>
-              setReq((prev) => ({
-                ...prev,
-                simulated_fog_level: "dense",
-                simulated_traffic_delay_min: 45,
-              }))
-            }
-            className="rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-400"
+            onClick={handleUseMyLocation}
+            disabled={locating}
+            className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
           >
-            Simulate Winter Fog + Secunderabad Jam
+            <LocateFixed className="h-3.5 w-3.5 text-green-600" />
+            {locating ? "Locating…" : "Near Me"}
           </button>
-        </div>
-      </header>
+        </header>
 
-      <main className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6">
-        <section className="grid grid-cols-1 gap-4 rounded-2xl border border-slate-800 bg-slate-900/70 p-4 sm:grid-cols-2 lg:grid-cols-5">
-          <div>
-            <label className="text-xs text-slate-400">Corridor Origin</label>
-            <select
-              value={req.origin_id}
-              onChange={(e) => setReq((p) => ({ ...p, origin_id: e.target.value }))}
-              className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-            >
-              <option value="GDK">Godavarikhani (GDK)</option>
-              <option value="SHMP">Shamirpet (SHMP)</option>
-              <option value="ALWL">Alwal Junction (ALWL)</option>
-            </select>
-          </div>
-
-          <div>
-            <label className="flex items-center gap-1 text-xs text-slate-400">
-              <Ticket className="h-3.5 w-3.5" /> Trunk Ticket Paid (₹)
-            </label>
-            <input
-              type="number"
-              min={0}
-              max={2000}
-              value={req.trunk_ticket_paid}
-              onChange={(e) =>
-                setReq((p) => ({ ...p, trunk_ticket_paid: Number(e.target.value) || 0 }))
-              }
-              className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-            />
-          </div>
-
-          <div>
-            <label className="text-xs text-slate-400">Max Extra Budget (₹)</label>
-            <input
-              type="number"
-              min={0}
-              max={2000}
-              value={req.max_extra_budget}
-              onChange={(e) =>
-                setReq((p) => ({ ...p, max_extra_budget: Number(e.target.value) || 0 }))
-              }
-              className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-            />
-          </div>
-
-          <div className="flex flex-col justify-end gap-2 lg:col-span-2">
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() =>
-                  setReq((p) => ({ ...p, mahalakshmi_eligible: !p.mahalakshmi_eligible }))
-                }
-                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium ${
-                  req.mahalakshmi_eligible
-                    ? "border-emerald-400 bg-emerald-500/20 text-emerald-200"
-                    : "border-slate-700 bg-slate-950 text-slate-300"
-                }`}
-              >
-                <Shield className="h-3.5 w-3.5" /> Mahalakshmi Free Bus
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setReq((p) => ({ ...p, luggage_mode: !p.luggage_mode }))}
-                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium ${
-                  req.luggage_mode
-                    ? "border-sky-400 bg-sky-500/20 text-sky-200"
-                    : "border-slate-700 bg-slate-950 text-slate-300"
-                }`}
-              >
-                <Luggage className="h-3.5 w-3.5" /> Luggage
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setReq((p) => ({ ...p, night_safety: !p.night_safety }))}
-                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium ${
-                  req.night_safety
-                    ? "border-purple-400 bg-purple-500/20 text-purple-200"
-                    : "border-slate-700 bg-slate-950 text-slate-300"
-                }`}
-              >
-                <Moon className="h-3.5 w-3.5" /> Night Safety
-              </button>
+        {/* Free-Text Place Search From & To */}
+        <section className="border-b border-slate-100 px-4 py-3">
+          <div className="flex items-center gap-2.5">
+            <div className="flex flex-col items-center">
+              <span className="h-2.5 w-2.5 rounded-full bg-green-600" />
+              <span className="my-1 h-6 w-px bg-slate-300" />
+              <span className="h-2.5 w-2.5 rounded-full bg-red-600" />
             </div>
+
+            <div className="flex-1 divide-y divide-slate-100 rounded-xl border border-slate-200 bg-slate-50/50">
+              <PlaceInput
+                id="from-input"
+                label="From"
+                placeholder="Enter pickup place or stop…"
+                value={originPlace}
+                onSelect={setOriginPlace}
+              />
+              <PlaceInput
+                id="to-input"
+                label="To"
+                placeholder="Where do you want to go?"
+                value={destPlace}
+                onSelect={setDestPlace}
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={swapStops}
+              aria-label="Swap From and To"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+            >
+              <ArrowUpDown className="h-4 w-4" />
+            </button>
           </div>
+
+          {gpsStatus && (
+            <div className="mt-1.5 text-[11px] font-medium text-green-700">{gpsStatus}</div>
+          )}
         </section>
 
-        {error && (
-          <div className="rounded-xl border border-red-500/40 bg-red-950/40 px-4 py-3 text-sm text-red-200">
-            {error}
-          </div>
-        )}
+        {/* Scrollable Clean Ride List */}
+        <div className="flex-1 overflow-y-auto">
+          {error && (
+            <div className="m-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+              {error}
+            </div>
+          )}
 
-        {loading && !data && (
-          <div className="rounded-2xl border border-slate-800 bg-slate-900/50 p-8 text-center text-sm text-slate-400">
-            Evaluating North Hyderabad corridor &amp; live traffic…
-          </div>
-        )}
+          {loading && !data && (
+            <div className="p-6 text-center text-xs text-slate-500">
+              Calculating live routes &amp; traffic…
+            </div>
+          )}
 
-        {data && (
-          <>
-            <SwitchBanner
-              decision={data.switch_decision}
-              weather={data.weather}
-              segments={data.segments}
-              fogLevel={req.simulated_fog_level}
-              trafficDelayMin={req.simulated_traffic_delay_min}
-              onFogChange={(level) =>
-                setReq((p) => ({ ...p, simulated_fog_level: level }))
-              }
-              onDelayChange={(delay) =>
-                setReq((p) => ({ ...p, simulated_traffic_delay_min: delay }))
-              }
-              onOpenRideCheap={() => setRideCheapOpen(true)}
-            />
-
-            <MapCanvas
-              stops={data.stops}
-              routes={data.routes}
-              selectedRouteId={selectedRouteId}
-              trafficDelayMin={req.simulated_traffic_delay_min}
-              fogLevel={req.simulated_fog_level}
-            />
-
+          {data && (
             <RouteCards
               routes={data.routes}
               selectedRouteId={selectedRouteId}
-              onSelectRoute={setSelectedRouteId}
-              onOpenRideCheap={() => setRideCheapOpen(true)}
+              onInspectRoute={(id) => {
+                setSelectedRouteId(id);
+                setFocusedHopStep(null);
+                setDetailRouteId(id);
+              }}
             />
+          )}
+        </div>
 
+        {/* Sticky Bottom Bar */}
+        {selectedRoute && data && (
+          <footer className="border-t border-slate-200 bg-white px-4 py-3">
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setDrawerRouteId(selectedRoute.id);
+                  setRideCheapOpen(true);
+                }}
+                className="relative flex-1 rounded-xl border border-green-600 bg-white py-2.5 text-xs font-bold text-green-700 hover:bg-green-50"
+              >
+                {activeDropGroup && (
+                  <span className="absolute -top-2.5 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-green-600 px-2 py-0.5 text-[10px] font-semibold text-white">
+                    Drop {formatCostRange(activeDropGroup.fare_range_inr)}
+                  </span>
+                )}
+                Ride Apps
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setNavigating((v) => !v)}
+                className={`flex-1 rounded-xl py-2.5 text-xs font-bold text-white transition ${
+                  navigating
+                    ? "bg-slate-900 hover:bg-slate-800"
+                    : "bg-green-600 hover:bg-green-700"
+                }`}
+              >
+                {navigating ? "Pause Navigation" : "Start Navigation"}
+              </button>
+            </div>
+          </footer>
+        )}
+      </aside>
+
+      {/* Pop-Out Route & Hop Details Modal */}
+      <RouteDetailModal
+        route={detailRoute}
+        focusedHopStep={focusedHopStep}
+        onClose={() => setDetailRouteId(null)}
+        onSelectHop={setFocusedHopStep}
+        onStartNavigation={(id) => {
+          setSelectedRouteId(id);
+          setFocusedHopStep(null);
+          setNavigating(true);
+        }}
+        onOpenRideCategories={(id) => {
+          setDetailRouteId(null);
+          setDrawerRouteId(id);
+          setRideCheapOpen(true);
+        }}
+      />
+
+      {/* Pop-Out 3-Category Ride Apps Modal */}
+      {data &&
+        (() => {
+          const drawerRoute = data.routes.find((r) => r.id === drawerRouteId) ?? selectedRoute;
+          const liveGroups = drawerRoute?.drop_ridecheap_groups ?? data.ridecheap_groups;
+          const livePickup = drawerRoute?.drop_stop_name ?? data.origin.name;
+          return (
             <RideCheapModal
               open={rideCheapOpen}
-              quotes={data.ridecheap_options}
+              pickupName={livePickup}
+              destinationName={data.destination.name}
+              groups={liveGroups}
               onClose={() => setRideCheapOpen(false)}
             />
-          </>
-        )}
-      </main>
+          );
+        })()}
     </div>
   );
 }

@@ -15,9 +15,11 @@ def test_cost_formulas_benchmark() -> None:
     )
 
     assert usual.total_cost_inr == 480.0
+    assert usual.cost_range_inr == (475.0, 485.0)
     assert usual.formula == "430 + 50"
 
     assert direct.total_cost_inr == 470.0
+    assert direct.cost_range_inr == (465.0, 475.0)
     assert direct.formula == "430 + 40"
 
     assert split.total_cost_inr == 490.0

@@ -55,17 +55,20 @@ def _apply_fog_override(
 async def fetch_corridor_weather(
     settings: Settings,
     simulated_fog_level: Literal["none", "moderate", "dense"] = "none",
+    lat: float = _CORRIDOR_LAT,
+    lon: float = _CORRIDOR_LON,
 ) -> WeatherSnapshot:
-    """Fetch current Open-Meteo winter weather/visibility for North Hyderabad."""
+    """Fetch current Open-Meteo weather/visibility for the queried corridor/destination."""
     now = time.time()
-    cached = _WEATHER_CACHE.get("corridor")
+    cache_key = f"{round(lat, 2)}:{round(lon, 2)}"
+    cached = _WEATHER_CACHE.get(cache_key)
     if cached and cached[0] > now:
         return _apply_fog_override(cached[1], simulated_fog_level)
 
     url = "https://api.open-meteo.com/v1/forecast"
     params: dict[str, str | float] = {
-        "latitude": _CORRIDOR_LAT,
-        "longitude": _CORRIDOR_LON,
+        "latitude": round(lat, 4),
+        "longitude": round(lon, 4),
         "current": "temperature_2m,relative_humidity_2m,dew_point_2m,wind_speed_10m,visibility",
         "timezone": "Asia/Kolkata",
     }
@@ -100,5 +103,5 @@ async def fetch_corridor_weather(
             source="baseline_fallback",
         )
 
-    _WEATHER_CACHE["corridor"] = (now + settings.cache_ttl_seconds, snapshot)
+    _WEATHER_CACHE[cache_key] = (now + settings.cache_ttl_seconds, snapshot)
     return _apply_fog_override(snapshot, simulated_fog_level)

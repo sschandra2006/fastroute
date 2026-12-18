@@ -83,11 +83,25 @@ def evaluate_switch_policy(
             recommended_option_id=baseline.id,
         )
 
+    drop_id = best.drop_stop_id or "ALWL"
+    drop_name = best.drop_stop_name or "Alwal (Rythu Bazar / Junction)"
+    short_drop = drop_name.split(" (")[0].split(" X ")[0].split(" Bus")[0]
+    is_inbound_regional = baseline.stops[0] in {"GDK", "SHMP"} and baseline.stops[-1] not in {
+        "GDK",
+        "SHMP",
+    }
+    if drop_id != baseline.stops[0] and is_inbound_regional:
+        action_headline = f"Alight at {short_drop} → Save {best.minutes_saved_vs_baseline:.0f} min"
+    else:
+        action_headline = (
+            f"Take {best.name} → Save {best.minutes_saved_vs_baseline:.0f} min"
+        )
+
     return SwitchDecision(
         should_switch=True,
-        recommended_stop_id="ALWL",
-        recommended_stop_name="Alwal (Rythu Bazar / Junction)",
-        headline=f"Alight at Alwal → Save {best.minutes_saved_vs_baseline:.0f} min",
+        recommended_stop_id=drop_id,
+        recommended_stop_name=drop_name,
+        headline=action_headline,
         reason=(
             f"Switch via {best.name} avoids Secunderabad bottleneck "
             f"(P(catch)={best.catch_probability:.0%}, ₹{best.cost.total_cost_inr:.0f} total)."

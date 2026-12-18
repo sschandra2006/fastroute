@@ -1,32 +1,129 @@
-import { useEffect, useRef } from "react";
+import { Navigation, Pause, Play, RotateCcw } from "lucide-react";
 import maplibregl from "maplibre-gl";
-import type { RouteOption, StopNode } from "../types/api";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { RouteHop, RouteOption, StopNode } from "../types/api";
 
 interface MapCanvasProps {
   stops: StopNode[];
   routes: RouteOption[];
   selectedRouteId: string;
-  trafficDelayMin: number;
-  fogLevel: "none" | "moderate" | "dense";
+  focusedHopStep: number | null;
+  navigating: boolean;
+  onToggleNavigate: () => void;
+  onSelectHop: (step: number | null) => void;
 }
 
-const ROUTE_COLORS: Record<RouteOption["strategy"], string> = {
-  usual_trunk: "#f59e0b",
-  direct_lateral: "#10b981",
-  split_lateral: "#38bdf8",
-  ridecheap_switch: "#a855f7",
-};
+function hopLineColor(hop: RouteHop): string {
+  if (hop.mode === "airplane") return "#0284c7";
+  if (hop.mode === "train") return "#2563eb";
+  if (hop.mode === "metro" || hop.mode === "mmts") return "#0d9488";
+  if (hop.mode === "ship") return "#0891b2";
+  if (hop.traffic_status === "heavy") return "#dc2626";
+  if (hop.traffic_status === "moderate") return "#d97706";
+  return "#16a34a";
+}
+
+function shortStopName(name: string): string {
+  return name.split(" (")[0].split(" X ")[0].split(" Bus")[0];
+}
+
+function createPinElement(
+  letter: string,
+  label: string,
+  kind: "start" | "mid" | "end",
+  showLabel: boolean,
+) {
+  const wrap = document.createElement("div");
+  wrap.className = "flex flex-col items-center cursor-pointer select-none";
+
+  if (showLabel) {
+    const pill = document.createElement("div");
+    pill.textContent = label;
+    pill.style.marginBottom = "4px";
+    pill.style.padding = "3px 8px";
+    pill.style.borderRadius = "8px";
+    pill.style.backgroundColor = "#ffffff";
+    pill.style.color = "#0f172a";
+    pill.style.fontSize = "11px";
+    pill.style.fontWeight = "600";
+    pill.style.boxShadow = "0 2px 8px rgba(15, 23, 42, 0.14)";
+    pill.style.border = "1px solid #e2e8f0";
+    pill.style.whiteSpace = "nowrap";
+    wrap.appendChild(pill);
+  }
+
+  const circle = document.createElement("div");
+  circle.textContent = letter;
+  circle.style.width = kind === "mid" ? "22px" : "26px";
+  circle.style.height = kind === "mid" ? "22px" : "26px";
+  circle.style.borderRadius = "9999px";
+  circle.style.display = "flex";
+  circle.style.alignItems = "center";
+  circle.style.justifyContent = "center";
+  circle.style.fontWeight = "700";
+  circle.style.fontSize = kind === "mid" ? "10px" : "11px";
+  circle.style.boxShadow = "0 2px 6px rgba(15, 23, 42, 0.28)";
+
+  if (kind === "start") {
+    circle.style.backgroundColor = "#16a34a";
+    circle.style.color = "#ffffff";
+    circle.style.border = "2.5px solid #ffffff";
+  } else if (kind === "end") {
+    circle.style.backgroundColor = "#dc2626";
+    circle.style.color = "#ffffff";
+    circle.style.border = "2.5px solid #ffffff";
+  } else {
+    circle.style.backgroundColor = "#ffffff";
+    circle.style.color = "#0f172a";
+    circle.style.border = "2px solid #16a34a";
+  }
+
+  wrap.appendChild(circle);
+  return wrap;
+}
+
+function createVehicleMarkerElement() {
+  const el = document.createElement("div");
+  el.style.width = "18px";
+  el.style.height = "18px";
+  el.style.borderRadius = "9999px";
+  el.style.backgroundColor = "#16a34a";
+  el.style.border = "3px solid #ffffff";
+  el.style.boxShadow = "0 0 0 5px rgba(22, 163, 74, 0.25), 0 2px 8px rgba(0, 0, 0, 0.3)";
+  return el;
+}
 
 export function MapCanvas({
   stops,
   routes,
   selectedRouteId,
-  trafficDelayMin,
-  fogLevel,
+  focusedHopStep,
+  navigating,
+  onToggleNavigate,
+  onSelectHop,
 }: MapCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const markersRef = useRef<maplibregl.Marker[]>([]);
+  const vehicleMarkerRef = useRef<maplibregl.Marker | null>(null);
+  const [navProgress, setNavProgress] = useState(0);
+
+  const activeRoute = useMemo(
+    () => routes.find((r) => r.id === selectedRouteId) ?? routes[0],
+    [routes, selectedRouteId],
+  );
+
+  useEffect(() => {
+    setNavProgress(0);
+  }, [selectedRouteId]);
+
+  useEffect(() => {
+    if (!navigating || !activeRoute || activeRoute.polyline.length < 2) return;
+    const timer = window.setInterval(() => {
+      setNavProgress((prev) => (prev >= 1 ? 0 : Math.min(1, prev + 0.012)));
+    }, 180);
+    return () => window.clearInterval(timer);
+  }, [navigating, activeRoute]);
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
@@ -40,25 +137,23 @@ export function MapCanvas({
             type: "raster",
             tiles: ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
             tileSize: 256,
-            attribution: "© OpenStreetMap contributors",
+            attribution: "© OpenStreetMap",
           },
         },
-        layers: [
-          {
-            id: "osm-tiles",
-            type: "raster",
-            source: "osm",
-          },
-        ],
+        layers: [{ id: "osm-tiles", type: "raster", source: "osm" }],
       },
-      center: [78.48, 17.51],
-      zoom: 10.6,
+      center: [78.52, 17.65],
+      zoom: 10.2,
     });
 
-    map.addControl(new maplibregl.NavigationControl(), "top-right");
+    map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "bottom-right");
     mapRef.current = map;
 
+    const resizeObserver = new ResizeObserver(() => map.resize());
+    resizeObserver.observe(containerRef.current);
+
     return () => {
+      resizeObserver.disconnect();
       map.remove();
       mapRef.current = null;
     };
@@ -66,45 +161,83 @@ export function MapCanvas({
 
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || stops.length === 0) return;
+    if (!map || !activeRoute || stops.length === 0) return;
 
     const drawOverlay = () => {
-      const features = routes.map((route) => {
-        const isDisruptedUsual =
-          route.strategy === "usual_trunk" && (trafficDelayMin >= 20 || fogLevel === "dense");
-        const color = isDisruptedUsual ? "#ef4444" : ROUTE_COLORS[route.strategy];
-        const isSelected = route.id === selectedRouteId;
+      const altFeatures = routes
+        .filter((r) => r.id !== activeRoute.id)
+        .map((r) => ({
+          type: "Feature" as const,
+          properties: { id: r.id },
+          geometry: {
+            type: "LineString" as const,
+            coordinates: r.polyline.map(([lat, lon]) => [lon, lat]),
+          },
+        }));
+
+      const altData = { type: "FeatureCollection" as const, features: altFeatures };
+      const altSource = map.getSource("fastroute-alt-lines") as
+        | maplibregl.GeoJSONSource
+        | undefined;
+      if (altSource) {
+        altSource.setData(altData);
+      } else {
+        map.addSource("fastroute-alt-lines", { type: "geojson", data: altData });
+        map.addLayer({
+          id: "fastroute-alt-layer",
+          type: "line",
+          source: "fastroute-alt-lines",
+          layout: { "line-cap": "round", "line-join": "round" },
+          paint: {
+            "line-color": "#94a3b8",
+            "line-width": 3.5,
+            "line-opacity": 0.45,
+          },
+        });
+      }
+
+      const hopFeatures = activeRoute.hops.map((hop) => {
+        const pts =
+          hop.geometry.length >= 2
+            ? hop.geometry
+            : ([
+                [
+                  stops.find((s) => s.id === hop.from_id)?.lat ?? 17.5,
+                  stops.find((s) => s.id === hop.from_id)?.lon ?? 78.5,
+                ],
+                [
+                  stops.find((s) => s.id === hop.to_id)?.lat ?? 17.54,
+                  stops.find((s) => s.id === hop.to_id)?.lon ?? 78.4,
+                ],
+              ] as [number, number][]);
+
+        const isDimmed = focusedHopStep !== null && focusedHopStep !== hop.step_number;
         return {
           type: "Feature" as const,
           properties: {
-            id: route.id,
-            color,
-            width: isSelected ? 6 : 3,
-            opacity: isSelected ? 0.95 : 0.45,
+            color: hopLineColor(hop),
+            width: focusedHopStep === hop.step_number ? 7 : 5,
+            opacity: isDimmed ? 0.35 : 0.95,
           },
           geometry: {
             type: "LineString" as const,
-            coordinates: route.polyline.map(([lat, lon]) => [lon, lat]),
+            coordinates: pts.map(([lat, lon]) => [lon, lat]),
           },
         };
       });
 
-      const sourceData = {
-        type: "FeatureCollection" as const,
-        features,
-      };
-
-      const existingSource = map.getSource("fastroute-lines") as
+      const activeData = { type: "FeatureCollection" as const, features: hopFeatures };
+      const activeSource = map.getSource("fastroute-active-hops") as
         | maplibregl.GeoJSONSource
         | undefined;
-      if (existingSource) {
-        existingSource.setData(sourceData);
+      if (activeSource) {
+        activeSource.setData(activeData);
       } else {
-        map.addSource("fastroute-lines", { type: "geojson", data: sourceData });
+        map.addSource("fastroute-active-hops", { type: "geojson", data: activeData });
         map.addLayer({
-          id: "fastroute-lines-layer",
+          id: "fastroute-active-layer",
           type: "line",
-          source: "fastroute-lines",
+          source: "fastroute-active-hops",
           layout: { "line-cap": "round", "line-join": "round" },
           paint: {
             "line-color": ["get", "color"],
@@ -115,29 +248,61 @@ export function MapCanvas({
       }
 
       markersRef.current.forEach((m) => m.remove());
-      markersRef.current = stops.map((stop) => {
-        const color =
-          stop.id === "ALWL"
-            ? "#10b981"
-            : stop.id === "SEC"
-              ? "#ef4444"
-              : stop.id === "GDM"
-                ? "#38bdf8"
-                : "#cbd5e1";
+      const stopMap = new Map(stops.map((s) => [s.id, s]));
+      const nextMarkers: maplibregl.Marker[] = [];
 
-        const marker = new maplibregl.Marker({ color })
+      activeRoute.stops.forEach((stopId, idx) => {
+        const stop = stopMap.get(stopId);
+        if (!stop) return;
+        const letter = String.fromCharCode(65 + idx);
+        const kind =
+          idx === 0 ? "start" : idx === activeRoute.stops.length - 1 ? "end" : "mid";
+        const label = shortStopName(stop.name);
+        const pinEl = createPinElement(letter, label, kind, kind !== "mid" || focusedHopStep !== null);
+        pinEl.addEventListener("click", () => {
+          if (idx < activeRoute.hops.length) {
+            onSelectHop(activeRoute.hops[idx].step_number);
+          }
+        });
+
+        const hopInfo =
+          idx < activeRoute.hops.length
+            ? `${activeRoute.hops[idx].bus_or_service} · ${activeRoute.hops[idx].depart_time}`
+            : `Arrive ${activeRoute.hops[activeRoute.hops.length - 1]?.arrive_time ?? ""}`;
+
+        const marker = new maplibregl.Marker({ element: pinEl, anchor: "bottom" })
           .setLngLat([stop.lon, stop.lat])
           .setPopup(
-            new maplibregl.Popup({ offset: 18 }).setHTML(
+            new maplibregl.Popup({ offset: 22 }).setHTML(
               `<div style="color:#0f172a;font-size:12px;">
-                <strong>${stop.name} (${stop.id})</strong><br/>
-                <span>${stop.modes.join(" · ")}</span>
+                <strong>${letter} · ${stop.name}</strong><br/>
+                <span style="color:#15803d;">${hopInfo}</span>
               </div>`,
             ),
           )
           .addTo(map);
-        return marker;
+        nextMarkers.push(marker);
       });
+      markersRef.current = nextMarkers;
+
+      const targetHop =
+        focusedHopStep !== null
+          ? activeRoute.hops.find((h) => h.step_number === focusedHopStep)
+          : null;
+      const ptsToFit =
+        targetHop && targetHop.geometry.length >= 2
+          ? targetHop.geometry
+          : activeRoute.polyline;
+
+      if (ptsToFit.length >= 2) {
+        const bounds = new maplibregl.LngLatBounds();
+        ptsToFit.forEach(([lat, lon]) => bounds.extend([lon, lat]));
+        map.fitBounds(bounds, {
+          padding: { top: 64, bottom: 48, left: 40, right: 40 },
+          maxZoom: targetHop ? 13.5 : 12.2,
+          duration: 450,
+        });
+      }
     };
 
     if (map.isStyleLoaded()) {
@@ -145,23 +310,110 @@ export function MapCanvas({
     } else {
       map.once("load", drawOverlay);
     }
-  }, [stops, routes, selectedRouteId, trafficDelayMin, fogLevel]);
+  }, [stops, routes, activeRoute, focusedHopStep, onSelectHop]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !activeRoute || activeRoute.polyline.length < 2) return;
+
+    if (!navigating) {
+      vehicleMarkerRef.current?.remove();
+      vehicleMarkerRef.current = null;
+      return;
+    }
+
+    const pts = activeRoute.polyline;
+    const rawIdx = Math.min(pts.length - 1, Math.floor(navProgress * (pts.length - 1)));
+    const [lat, lon] = pts[rawIdx];
+
+    if (!vehicleMarkerRef.current) {
+      vehicleMarkerRef.current = new maplibregl.Marker({
+        element: createVehicleMarkerElement(),
+      })
+        .setLngLat([lon, lat])
+        .addTo(map);
+    } else {
+      vehicleMarkerRef.current.setLngLat([lon, lat]);
+    }
+  }, [navigating, navProgress, activeRoute]);
+
+  const activeNavHop = useMemo(() => {
+    if (!activeRoute || activeRoute.hops.length === 0) return null;
+    const total = activeRoute.hops[activeRoute.hops.length - 1].arrive_offset_min || 1;
+    const currentOffset = navProgress * total;
+    return (
+      activeRoute.hops.find((h) => currentOffset <= h.arrive_offset_min) ??
+      activeRoute.hops[activeRoute.hops.length - 1]
+    );
+  }, [activeRoute, navProgress]);
 
   return (
-    <div className="relative h-[360px] w-full overflow-hidden rounded-2xl border border-slate-800 bg-slate-900 shadow-lg">
+    <div className="relative h-full w-full overflow-hidden bg-slate-100">
       <div ref={containerRef} className="h-full w-full" />
-      <div className="pointer-events-none absolute bottom-3 left-3 flex flex-wrap gap-2 rounded-xl border border-slate-700/80 bg-slate-950/85 px-3 py-2 text-xs text-slate-200 backdrop-blur">
-        <span className="flex items-center gap-1.5">
-          <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" /> Alwal Direct (24S/273)
+
+      {/* Minimal Floating Top-Left Hop / Live Nav Pill */}
+      {activeRoute && (
+        <div className="absolute top-3 left-3 right-3 z-10 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
+          <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 shadow-sm">
+            <Navigation className="h-3.5 w-3.5 text-green-600" />
+            {navigating && activeNavHop ? (
+              <span>
+                <strong>
+                  {activeNavHop.from_code} → {activeNavHop.to_code}
+                </strong>{" "}
+                · {shortStopName(activeNavHop.to_name)} ({Math.round(navProgress * 100)}%)
+              </span>
+            ) : (
+              <span>
+                {activeRoute.stops.map((_, i) => String.fromCharCode(65 + i)).join(" → ")}
+                {focusedHopStep
+                  ? ` · Hop ${String.fromCharCode(64 + focusedHopStep)}→${String.fromCharCode(65 + focusedHopStep)}`
+                  : ""}
+              </span>
+            )}
+          </div>
+
+          <div className="pointer-events-auto flex items-center gap-1.5">
+            {focusedHopStep !== null && (
+              <button
+                type="button"
+                onClick={() => onSelectHop(null)}
+                className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm hover:bg-slate-50"
+              >
+                <RotateCcw className="h-3 w-3" /> Reset View
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onToggleNavigate}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm transition ${
+                navigating ? "bg-slate-900 hover:bg-slate-800" : "bg-green-600 hover:bg-green-700"
+              }`}
+            >
+              {navigating ? (
+                <>
+                  <Pause className="h-3 w-3" /> Pause
+                </>
+              ) : (
+                <>
+                  <Play className="h-3 w-3" /> Navigate
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Minimal Bottom-Left Traffic Key */}
+      <div className="pointer-events-none absolute bottom-3 left-3 flex items-center gap-3 rounded-full border border-slate-200 bg-white/95 px-3 py-1 text-[11px] font-medium text-slate-600 shadow-sm">
+        <span className="flex items-center gap-1">
+          <span className="h-2 w-2 rounded-full bg-green-600" /> Clear
         </span>
-        <span className="flex items-center gap-1.5">
-          <span className="h-2.5 w-2.5 rounded-full bg-sky-400" /> Suchitra Split
+        <span className="flex items-center gap-1">
+          <span className="h-2 w-2 rounded-full bg-amber-500" /> Mod
         </span>
-        <span className="flex items-center gap-1.5">
-          <span className="h-2.5 w-2.5 rounded-full bg-purple-500" /> RideCheap Lateral
-        </span>
-        <span className="flex items-center gap-1.5">
-          <span className="h-2.5 w-2.5 rounded-full bg-red-500" /> Secunderabad Bottleneck
+        <span className="flex items-center gap-1">
+          <span className="h-2 w-2 rounded-full bg-red-600" /> Jam
         </span>
       </div>
     </div>

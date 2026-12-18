@@ -72,7 +72,7 @@
       "base_duration_min": 210.0,
       "route_label": "TGSRTC Super Luxury / Express (SH-1)",
       "service_type": "trunk",
-      "fare_inr": 0
+      "fare_inr": 390
     },
     {
       "from_id": "SHMP",
@@ -81,7 +81,7 @@
       "base_duration_min": 24.0,
       "route_label": "TGSRTC Trunk Approach",
       "service_type": "trunk",
-      "fare_inr": 0
+      "fare_inr": 40
     },
     {
       "from_id": "ALWL",
@@ -90,7 +90,7 @@
       "base_duration_min": 18.0,
       "route_label": "Trunk continuation via Tirumalagiri / JBS",
       "service_type": "trunk",
-      "fare_inr": 0
+      "fare_inr": 25
     },
     {
       "from_id": "SEC",

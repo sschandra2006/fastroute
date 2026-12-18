@@ -10,7 +10,11 @@ from dataclasses import dataclass
 class Settings:
     """Runtime settings for the Fast Route backend."""
 
+    google_maps_api_key: str
     tomtom_api_key: str
+    amadeus_client_id: str
+    amadeus_client_secret: str
+    amadeus_host: str
     s3_bucket: str
     corridor_s3_key: str
     ddb_table: str
@@ -31,7 +35,13 @@ def get_settings() -> Settings:
     )
     origins = tuple(o.strip() for o in raw_origins.split(",") if o.strip())
     return Settings(
+        google_maps_api_key=os.getenv("GOOGLE_MAPS_API_KEY", "").strip(),
         tomtom_api_key=os.getenv("TOMTOM_API_KEY", "").strip(),
+        amadeus_client_id=os.getenv("AMADEUS_CLIENT_ID", "").strip(),
+        amadeus_client_secret=os.getenv("AMADEUS_CLIENT_SECRET", "").strip(),
+        amadeus_host=os.getenv(
+            "AMADEUS_HOST", "https://test.api.amadeus.com"
+        ).strip().rstrip("/"),
         s3_bucket=os.getenv("FASTROUTE_S3_BUCKET", "").strip(),
         corridor_s3_key=os.getenv("FASTROUTE_CORRIDOR_S3_KEY", "corridor_graph.json").strip(),
         ddb_table=os.getenv("FASTROUTE_DDB_TABLE", "FastRouteState").strip(),

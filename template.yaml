@@ -3,6 +3,10 @@ Transform: AWS::Serverless-2016-10-31
 Description: Fast Route + RideCheap serverless backend (API Gateway, Lambda, S3, DynamoDB, EventBridge, SNS)
 
 Parameters:
+  GoogleMapsApiKey:
+    Type: String
+    NoEcho: true
+    Default: ""
   TomTomApiKey:
     Type: String
     NoEcho: true
@@ -20,6 +24,7 @@ Globals:
       - x86_64
     Environment:
       Variables:
+        GOOGLE_MAPS_API_KEY: !Ref GoogleMapsApiKey
         TOMTOM_API_KEY: !Ref TomTomApiKey
         FASTROUTE_S3_BUCKET: !Ref CorridorDataBucket
         FASTROUTE_CORRIDOR_S3_KEY: corridor_graph.json

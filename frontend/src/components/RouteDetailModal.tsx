@@ -1,0 +1,217 @@
+import { ExternalLink, Navigation, X } from "lucide-react";
+import { formatCostRange, formatDurationRange } from "../lib/api";
+import type { RouteOption } from "../types/api";
+
+interface RouteDetailModalProps {
+  route: RouteOption | null;
+  focusedHopStep: number | null;
+  onClose: () => void;
+  onSelectHop: (step: number | null) => void;
+  onStartNavigation: (routeId: string) => void;
+  onOpenRideCategories: (routeId: string) => void;
+}
+
+export function RouteDetailModal({
+  route,
+  focusedHopStep,
+  onClose,
+  onSelectHop,
+  onStartNavigation,
+  onOpenRideCategories,
+}: RouteDetailModalProps) {
+  if (!route) return null;
+
+  const cheapestGroup = route.drop_ridecheap_groups?.[0];
+  const finalArriveWindow = route.hops[route.hops.length - 1]?.arrive_window;
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={route.name}
+      className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/45 p-0 sm:items-center sm:p-4"
+    >
+      <div className="flex max-h-[88vh] w-full flex-col overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:max-w-lg sm:rounded-2xl">
+        {/* Pop-out Header */}
+        <div className="flex items-start justify-between gap-3 border-b border-slate-100 px-5 py-4">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="truncate text-base font-bold text-slate-900">{route.name}</h2>
+              {route.badge && (
+                <span className="rounded bg-green-100 px-1.5 py-0.5 text-[10px] font-semibold text-green-800">
+                  {route.badge === "Fastest" ? "Quickest" : route.badge}
+                </span>
+              )}
+              {route.data_authenticity && (
+                <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                  {route.data_authenticity}
+                </span>
+              )}
+            </div>
+            <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+              <span className="font-semibold text-slate-900">
+                {formatCostRange(route.cost.cost_range_inr)}
+              </span>
+              <span>·</span>
+              <span>{formatDurationRange(route.duration_range_min)}</span>
+              {finalArriveWindow && (
+                <>
+                  <span>·</span>
+                  <span>Drop {finalArriveWindow}</span>
+                </>
+              )}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close route details"
+            className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        {/* Scrollable Hop-by-Hop Details */}
+        <div className="flex-1 space-y-3 overflow-y-auto px-5 py-4">
+          <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+            <span>Route Hops (tap hop to zoom map)</span>
+            <span>{Math.round(route.catch_probability * 100)}% reliable</span>
+          </div>
+
+          <div className="space-y-2.5">
+            {route.hops.map((hop) => {
+              const isFocused = focusedHopStep === hop.step_number;
+              return (
+                <button
+                  key={hop.step_number}
+                  type="button"
+                  onClick={() => {
+                    onSelectHop(isFocused ? null : hop.step_number);
+                  }}
+                  className={`w-full rounded-xl border p-3 text-left transition ${
+                    isFocused
+                      ? "border-green-600 bg-green-50/40"
+                      : "border-slate-200 bg-slate-50/50 hover:border-slate-300"
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+                        <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-green-600 text-[10px] font-bold text-white">
+                          {hop.from_code}
+                        </span>
+                        <span className="truncate">
+                          {hop.from_name.split(" (")[0]} →{" "}
+                          <span className="font-bold">{hop.to_code}</span>{" "}
+                          {hop.to_name.split(" (")[0]}
+                        </span>
+                      </div>
+                      <div className="mt-1 text-xs text-slate-600">{hop.bus_or_service}</div>
+                    </div>
+
+                    <div className="shrink-0 text-right">
+                      <div className="text-xs font-bold text-slate-900">
+                        {hop.duration_range_min[0]}–{hop.duration_range_min[1]} min
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {hop.distance_km} km · {hop.arrive_window}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="mt-2 flex items-center justify-between text-[11px]">
+                    <div className="flex items-center gap-2 text-slate-500">
+                      {hop.wait_min > 0 && <span>+{Math.round(hop.wait_min)}m wait</span>}
+                      <span
+                        className={
+                          hop.traffic_delay_min >= 15
+                            ? "font-medium text-red-600"
+                            : hop.traffic_delay_min >= 5
+                              ? "font-medium text-amber-600"
+                              : "text-green-700"
+                        }
+                      >
+                        {hop.traffic_delay_min > 0
+                          ? `+${Math.round(hop.traffic_delay_min)}m live delay`
+                          : "Clear"}
+                      </span>
+                    </div>
+                    <span className="font-semibold text-slate-800">
+                      {hop.mahalakshmi_waived
+                        ? "₹0 (Mahalakshmi)"
+                        : hop.fare_inr > 0
+                          ? `₹${Math.round(hop.fare_inr)}`
+                          : "Trunk included"}
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          {cheapestGroup && route.drop_stop_name && (
+            <div className="rounded-xl border border-slate-200 bg-white p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[10px] font-semibold uppercase tracking-wide text-green-700">
+                    Cheapest ride from {route.drop_stop_name.split(" (")[0]}
+                  </div>
+                  <div className="text-xs font-semibold text-slate-900">
+                    {cheapestGroup.category_name} ·{" "}
+                    {formatCostRange(cheapestGroup.fare_range_inr)} ·{" "}
+                    {cheapestGroup.duration_range_min[0]}–{cheapestGroup.duration_range_min[1]} min
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    {cheapestGroup.providers.join(" · ")}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  {cheapestGroup.provider_links[0] && (
+                    <a
+                      href={cheapestGroup.provider_links[0].deep_link_uri}
+                      className="inline-flex items-center gap-1 rounded-lg bg-green-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-green-700"
+                    >
+                      Book {cheapestGroup.provider_links[0].provider.split(" ")[0]}
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onOpenRideCategories(route.id)}
+                    className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    All 3 Modes
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Pop-out Footer */}
+        <div className="flex items-center gap-2.5 border-t border-slate-100 bg-white px-5 py-3.5">
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex-1 rounded-xl border border-slate-200 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            Back to List
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onStartNavigation(route.id);
+              onClose();
+            }}
+            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-green-600 py-2.5 text-xs font-bold text-white hover:bg-green-700"
+          >
+            <Navigation className="h-3.5 w-3.5" /> Start Navigation
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

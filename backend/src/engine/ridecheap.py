@@ -1,12 +1,13 @@
-"""RideCheap regional tariff comparator and mobile deep-link generator."""
+"""RideCheap regional tariff comparator, grouped vehicle ranges, and deep-link generator."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import ceil, floor
 from typing import Literal
 from urllib.parse import quote
 
-from models import RideCheapQuote, StopNode
+from models import RideAppLink, RideCategoryGroup, RideCheapQuote, StopNode
 
 
 @dataclass(frozen=True)
@@ -21,6 +22,12 @@ class _TariffModel:
     scheme: str
     speed_factor: float
 
+
+_CATEGORY_META: dict[Literal["bike_taxi", "auto", "cab"], str] = {
+    "bike_taxi": "Bike Taxi",
+    "auto": "Auto Rickshaw",
+    "cab": "Economy Cab",
+}
 
 _TARIFF_MODELS: tuple[_TariffModel, ...] = (
     _TariffModel(
@@ -176,3 +183,46 @@ def estimate_ridecheap_quotes(
     if quotes:
         quotes[0] = quotes[0].model_copy(update={"is_cheapest": True})
     return quotes
+
+
+def group_ridecheap_by_category(quotes: list[RideCheapQuote]) -> list[RideCategoryGroup]:
+    """Collapse individual provider rows into 3 non-repetitive vehicle categories with ranges."""
+    by_type: dict[Literal["bike_taxi", "auto", "cab"], list[RideCheapQuote]] = {}
+    for item in quotes:
+        by_type.setdefault(item.vehicle_type, []).append(item)
+
+    groups: list[RideCategoryGroup] = []
+    for v_type, items in by_type.items():
+        items.sort(key=lambda q: q.estimated_fare_inr)
+        low_fare = min(q.fare_band_inr[0] for q in items)
+        high_fare = max(q.fare_band_inr[1] for q in items)
+        min_dur = max(5, floor(min(q.estimated_duration_min for q in items) * 0.9))
+        max_dur = max(min_dur + 3, ceil(max(q.estimated_duration_min for q in items) * 1.15))
+        links = [
+            RideAppLink(
+                provider=q.provider,
+                estimated_fare_inr=q.estimated_fare_inr,
+                pricing_label=q.pricing_label,
+                deep_link_uri=q.deep_link_uri,
+            )
+            for q in items
+        ]
+        groups.append(
+            RideCategoryGroup(
+                vehicle_type=v_type,
+                category_name=_CATEGORY_META[v_type],
+                providers=[q.provider for q in items],
+                fare_range_inr=(float(low_fare), float(high_fare)),
+                duration_range_min=(min_dur, max_dur),
+                distance_km=items[0].distance_km,
+                is_cheapest=False,
+                night_safe=all(q.night_safe for q in items),
+                luggage_friendly=all(q.luggage_friendly for q in items),
+                provider_links=links,
+            )
+        )
+
+    groups.sort(key=lambda g: (g.fare_range_inr[0], g.duration_range_min[0]))
+    if groups:
+        groups[0] = groups[0].model_copy(update={"is_cheapest": True})
+    return groups
