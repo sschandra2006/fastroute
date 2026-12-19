@@ -31,14 +31,27 @@ function shortStopName(name: string): string {
   return name.split(" (")[0].split(" X ")[0].split(" Bus")[0];
 }
 
+function stopLetter(index: number): string {
+  let n = index;
+  let out = "";
+  while (n >= 0) {
+    out = String.fromCharCode((n % 26) + 65) + out;
+    n = Math.floor(n / 26) - 1;
+  }
+  return out;
+}
+
 function createPinElement(
   letter: string,
   label: string,
   kind: "start" | "mid" | "end",
   showLabel: boolean,
 ) {
-  const wrap = document.createElement("div");
-  wrap.className = "flex flex-col items-center cursor-pointer select-none";
+  const wrap = document.createElement("button");
+  wrap.type = "button";
+  wrap.setAttribute("aria-label", `Stop ${letter}: ${label}`);
+  wrap.className =
+    "flex flex-col items-center cursor-pointer select-none border-0 bg-transparent p-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-green-600 rounded";
 
   if (showLabel) {
     const pill = document.createElement("div");
@@ -178,7 +191,10 @@ export function MapCanvas({
         sources: {
           osm: {
             type: "raster",
-            tiles: ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
+            tiles: [
+              import.meta.env.VITE_MAP_TILE_URL?.trim() ||
+                "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+            ],
             tileSize: 256,
             attribution: "© OpenStreetMap",
           },
@@ -197,6 +213,10 @@ export function MapCanvas({
 
     return () => {
       resizeObserver.disconnect();
+      markersRef.current.forEach((m) => m.remove());
+      markersRef.current = [];
+      vehicleMarkerRef.current?.remove();
+      vehicleMarkerRef.current = null;
       map.remove();
       mapRef.current = null;
     };
@@ -297,32 +317,40 @@ export function MapCanvas({
       activeRoute.stops.forEach((stopId, idx) => {
         const stop = stopMap.get(stopId);
         if (!stop) return;
-        const letter = String.fromCharCode(65 + idx);
+        const letter = stopLetter(idx);
         const kind =
           idx === 0 ? "start" : idx === activeRoute.stops.length - 1 ? "end" : "mid";
         const label = shortStopName(stop.name);
         const pinEl = createPinElement(letter, label, kind, kind !== "mid" || focusedHopStep !== null);
         pinEl.addEventListener("click", () => {
+          if (pinMode) return;
           if (idx < activeRoute.hops.length) {
             onSelectHop(activeRoute.hops[idx].step_number);
           }
         });
 
+        const lastArrive = activeRoute.hops[activeRoute.hops.length - 1]?.arrive_time;
         const hopInfo =
           idx < activeRoute.hops.length
             ? `${activeRoute.hops[idx].bus_or_service} · ${activeRoute.hops[idx].depart_time}`
-            : `Arrive ${activeRoute.hops[activeRoute.hops.length - 1]?.arrive_time ?? ""}`;
+            : lastArrive
+              ? `Arrive ${lastArrive}`
+              : "Destination";
+
+        const popupNode = document.createElement("div");
+        popupNode.style.color = "#0f172a";
+        popupNode.style.fontSize = "12px";
+        const titleEl = document.createElement("strong");
+        titleEl.textContent = `${letter} · ${stop.name}`;
+        const brEl = document.createElement("br");
+        const infoEl = document.createElement("span");
+        infoEl.style.color = "#15803d";
+        infoEl.textContent = hopInfo;
+        popupNode.append(titleEl, brEl, infoEl);
 
         const marker = new maplibregl.Marker({ element: pinEl, anchor: "bottom" })
           .setLngLat([stop.lon, stop.lat])
-          .setPopup(
-            new maplibregl.Popup({ offset: 22 }).setHTML(
-              `<div style="color:#0f172a;font-size:12px;">
-                <strong>${letter} · ${stop.name}</strong><br/>
-                <span style="color:#15803d;">${hopInfo}</span>
-              </div>`,
-            ),
-          )
+          .setPopup(new maplibregl.Popup({ offset: 22 }).setDOMContent(popupNode))
           .addTo(map);
         nextMarkers.push(marker);
       });
@@ -353,11 +381,18 @@ export function MapCanvas({
     } else {
       map.once("load", drawOverlay);
     }
-  }, [stops, routes, activeRoute, focusedHopStep, onSelectHop]);
+    return () => {
+      map.off("load", drawOverlay);
+    };
+  }, [stops, routes, activeRoute, focusedHopStep, onSelectHop, pinMode]);
 
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !activeRoute || activeRoute.polyline.length < 2) return;
+    if (!map || !activeRoute || activeRoute.polyline.length < 2) {
+      vehicleMarkerRef.current?.remove();
+      vehicleMarkerRef.current = null;
+      return;
+    }
 
     if (!navigating) {
       vehicleMarkerRef.current?.remove();
@@ -394,7 +429,12 @@ export function MapCanvas({
 
   return (
     <div className="relative h-full w-full overflow-hidden bg-slate-100">
-      <div ref={containerRef} className="h-full w-full" />
+      <div
+        ref={containerRef}
+        role="region"
+        aria-label="Route map"
+        className="h-full w-full"
+      />
 
       {/* Minimal Floating Top-Left Hop / Live Nav Pill */}
       {activeRoute && (
@@ -415,9 +455,9 @@ export function MapCanvas({
               </span>
             ) : (
               <span>
-                {activeRoute.stops.map((_, i) => String.fromCharCode(65 + i)).join(" → ")}
+                {activeRoute.stops.map((_, i) => stopLetter(i)).join(" → ")}
                 {focusedHopStep
-                  ? ` · Hop ${String.fromCharCode(64 + focusedHopStep)}→${String.fromCharCode(65 + focusedHopStep)}`
+                  ? ` · Hop ${stopLetter(focusedHopStep - 1)}→${stopLetter(focusedHopStep)}`
                   : ""}
               </span>
             )}
@@ -428,6 +468,7 @@ export function MapCanvas({
               <>
                 <button
                   type="button"
+                  aria-pressed={pinMode === "from"}
                   onClick={() => onSetPinMode(pinMode === "from" ? null : "from")}
                   className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1.5 text-[11px] font-medium shadow-sm transition ${
                     pinMode === "from"
@@ -439,6 +480,7 @@ export function MapCanvas({
                 </button>
                 <button
                   type="button"
+                  aria-pressed={pinMode === "to"}
                   onClick={() => onSetPinMode(pinMode === "to" ? null : "to")}
                   className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1.5 text-[11px] font-medium shadow-sm transition ${
                     pinMode === "to"

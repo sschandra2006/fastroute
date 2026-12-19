@@ -642,7 +642,11 @@ def test_live_env_aws_and_google_integration() -> None:
     profile = (vals.get("AWS_PROFILE") or "fastroute").strip()
     sess = boto3.Session(profile_name=profile, region_name=cfg.aws_region)
     acct = sess.client("sts").get_caller_identity()["Account"]
-    assert acct == "174311805582"
+    expected_acct = (vals.get("AWS_ACCOUNT_ID") or "").strip()
+    if expected_acct:
+        assert acct == expected_acct
+    else:
+        assert len(acct) == 12 and acct.isdigit()
 
     # Verify S3 corridor_graph.json object, DynamoDB FastRouteState table & SNS topic exist
     s3_obj = sess.client("s3").get_object(Bucket=cfg.s3_bucket, Key=cfg.corridor_s3_key)
@@ -686,7 +690,7 @@ def test_live_google_weather_elevation_and_aqi_when_key_configured() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 7. Phase D — Pinpoint Paths, Surge Precision, Multi-Train & GPS Bias Tests
+# 8. Phase D — Pinpoint Paths, Surge Precision, Multi-Train & GPS Bias Tests
 # ---------------------------------------------------------------------------
 def test_short_feeder_leg_prefers_walk_under_1200m() -> None:
     origin = StopNode(id="A", name="Start", lat=17.4400, lon=78.4980, role="origin")
@@ -908,3 +912,63 @@ def test_corridor_night_arrival_surge_and_full_car_lineup() -> None:
     assert rc_night.cost.total_cost_inr > rc_day.cost.total_cost_inr
     bus_day = next(r for r in day_res.routes if r.id == "direct_lateral")
     assert bus_day.hops[0].duration_min > segs[0].effective_duration_min * 1.15
+
+
+def test_no_fabricated_direct_train_for_mci_to_mugr() -> None:
+    from data.live_hubs import ensure_open_datasets_loaded, find_real_trains_between, get_rail_hubs
+
+    asyncio.run(ensure_open_datasets_loaded(timeout_s=15.0))
+    r_hubs = get_rail_hubs(major_only=True)
+    mci = next((h for h in r_hubs if h.code == "MCI"), None)
+    mugr = next((h for h in r_hubs if h.code == "MUGR"), None)
+    if mci is None or mugr is None:
+        pytest.skip("DataMeet station index not loaded.")
+    assert find_real_trains_between(mci.lat, mci.lon, mugr.lat, mugr.lon, "MCI", "MUGR") == []
+    origin = StopNode(id="GDK", name="Godavarikhani", lat=18.7485, lon=79.5125, role="origin")
+    dest = StopNode(id="MUGR_D", name="Manuguru", lat=17.9253, lon=80.799, role="destination")
+    opts, _ = add_multimodal_options(
+        OptimizeRequest(),
+        origin,
+        dest,
+        dist_km(origin.lat, origin.lon, dest.lat, dest.lon),
+        _base_weather(),
+        datetime(2026, 12, 19, 20, 50, tzinfo=_IST),
+        rail_hubs=r_hubs,
+        metro_hubs=METRO_HUBS,
+    )
+    train_opts = [o for o in opts if o.primary_mode == "train"]
+    assert all(o.data_authenticity == "Open Dataset Timetable" for o in train_opts)
+    assert all("MCI → MUGR" not in o.name for o in train_opts)
+
+
+def test_no_fabricated_coastal_ferry_for_unconnected_ports() -> None:
+    bom = StopNode(id="O", name="Mumbai", lat=18.9539, lon=72.8469, role="origin")
+    vtz = StopNode(id="D", name="Visakhapatnam", lat=17.6868, lon=83.2962, role="destination")
+    opts, _ = add_multimodal_options(
+        OptimizeRequest(),
+        bom,
+        vtz,
+        dist_km(bom.lat, bom.lon, vtz.lat, vtz.lon),
+        _base_weather(),
+        datetime(2026, 12, 19, 10, 0, tzinfo=_IST),
+        rail_hubs=RAIL_HUBS,
+        metro_hubs=METRO_HUBS,
+    )
+    assert all(o.id != "coastal_ship" for o in opts)
+
+
+def test_no_fabricated_flight_when_live_api_returns_empty() -> None:
+    hyd = StopNode(id="O", name="Hyderabad", lat=17.385, lon=78.4867, role="origin")
+    delh = StopNode(id="D", name="Delhi", lat=28.6139, lon=77.209, role="destination")
+    opts, _ = add_multimodal_options(
+        OptimizeRequest(),
+        hyd,
+        delh,
+        dist_km(hyd.lat, hyd.lon, delh.lat, delh.lon),
+        _base_weather(),
+        datetime(2026, 12, 19, 10, 0, tzinfo=_IST),
+        rail_hubs=RAIL_HUBS,
+        metro_hubs=METRO_HUBS,
+        live_flights={("HYD", "DEL"): []},
+    )
+    assert all(o.primary_mode != "airplane" for o in opts)

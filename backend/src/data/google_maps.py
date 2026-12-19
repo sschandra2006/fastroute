@@ -221,6 +221,7 @@ async def fetch_google_routes(
             fare_raw = advisory.get("transitFare") or {}
             fare_inr = (
                 float(fare_raw.get("units") or 0.0)
+                + (float(fare_raw.get("nanos") or 0.0) / 1e9)
                 if fare_raw.get("currencyCode") == "INR"
                 else 0.0
             )
@@ -484,7 +485,7 @@ async def _search_photon(
                 "limit": 12,
                 "lang": "en",
             },
-            headers={"User-Agent": "FastRouteApp/1.0"},
+            headers={"User-Agent": "FastRoute/0.1 (+https://github.com/sschandra2006/fastroute)"},
         )
         resp.raise_for_status()
         candidates: list[tuple[int, PlacePoint]] = []
@@ -554,7 +555,7 @@ async def _search_nominatim(
                 "limit": 5,
                 "countrycodes": "in",
             },
-            headers={"User-Agent": "FastRouteApp/1.0"},
+            headers={"User-Agent": "FastRoute/0.1 (+https://github.com/sschandra2006/fastroute)"},
         )
         resp.raise_for_status()
         out: list[PlacePoint] = []

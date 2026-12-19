@@ -82,7 +82,12 @@ export function DepartModal({ open, value, onApply, onClose }: DepartModalProps)
     setDraftTime(parts.timeText);
     setMeridiem(parts.meridiem);
     setValidationError(null);
-  }, [open, value]);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, value, onClose]);
 
   if (!open) return null;
 
@@ -112,14 +117,17 @@ export function DepartModal({ open, value, onApply, onClose }: DepartModalProps)
       role="dialog"
       aria-modal="true"
       aria-label="Departure time"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
     >
-      <div className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-2xl">
+      <div className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl">
         <div className="flex items-center justify-between border-b border-slate-100 pb-3">
           <div>
             <h2 className="text-sm font-bold text-slate-900">Plan Departure</h2>
-            <p className="text-[11px] text-slate-500">
-              Adjusts ETA &amp; rush-hour / night RideCheap fares
+            <p className="text-[11px] text-slate-600">
+              Adjusts ETA &amp; rush-hour / night ride fares
             </p>
           </div>
           <button
@@ -206,7 +214,10 @@ export function DepartModal({ open, value, onApply, onClose }: DepartModalProps)
         </div>
 
         {validationError && (
-          <div className="mt-2 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] font-medium text-red-700">
+          <div
+            role="alert"
+            className="mt-2 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] font-medium text-red-700"
+          >
             {validationError}
           </div>
         )}

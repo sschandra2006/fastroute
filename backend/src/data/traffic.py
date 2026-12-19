@@ -128,7 +128,7 @@ async def _fetch_tomtom_leg(
     origin = graph.stops[edge.from_id]
     dest = graph.stops[edge.to_id]
     cache_key = f"tomtom:{edge.from_id}->{edge.to_id}"
-    cached = _cache_get(cache_key, settings)
+    cached = await asyncio.to_thread(_cache_get, cache_key, settings)
     if cached is not None:
         raw_pts = cached.get("points")
         pts = (
@@ -164,7 +164,8 @@ async def _fetch_tomtom_leg(
             (round(float(p["latitude"]), 5), round(float(p["longitude"]), 5))
             for p in leg_points
         ]
-        _cache_put(
+        await asyncio.to_thread(
+            _cache_put,
             cache_key,
             {
                 "distance_km": distance_km,
@@ -387,7 +388,9 @@ async def fetch_corridor_segments(
                     osrm_geom,
                 )
             )
-    _CORRIDOR_SEG_CACHE[cache_key] = (now + settings.cache_ttl_seconds, segments)
+    has_live = any(s.source != "baseline_fallback" for s in segments)
+    seg_ttl = settings.cache_ttl_seconds if has_live else 30
+    _CORRIDOR_SEG_CACHE[cache_key] = (now + seg_ttl, segments)
     return segments
 
 
@@ -617,10 +620,18 @@ async def fetch_batch_road_legs(
             seen.add(ckey)
             unique_coords.append(ckey)
 
+    sem = asyncio.Semaphore(5)
+
+    async def _guarded_fetch(
+        client: httpx.AsyncClient, a_lat: float, a_lon: float, b_lat: float, b_lon: float
+    ) -> LiveRoadRoute | None:
+        async with sem:
+            return await _fetch_single_road_pair(client, a_lat, a_lon, b_lat, b_lon, settings)
+
     async with httpx.AsyncClient(timeout=settings.http_timeout_seconds) as client:
         results = await asyncio.gather(
             *[
-                _fetch_single_road_pair(client, a_lat, a_lon, b_lat, b_lon, settings)
+                _guarded_fetch(client, a_lat, a_lon, b_lat, b_lon)
                 for a_lat, a_lon, b_lat, b_lon in unique_coords
             ]
         )

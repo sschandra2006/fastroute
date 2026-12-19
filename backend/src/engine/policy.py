@@ -51,15 +51,16 @@ def evaluate_switch_policy(
     passes_savings = best.minutes_saved_vs_baseline >= settings.hysteresis_min_savings_min
 
     if not passes_savings:
+        min_savings = int(round(settings.hysteresis_min_savings_min))
         return SwitchDecision(
             should_switch=False,
             recommended_stop_id=None,
             recommended_stop_name=None,
-            headline="Stay on Trunk Bus — Savings below 15 min threshold",
+            headline=f"Stay on Trunk Bus — Savings below {min_savings} min threshold",
             reason=(
                 f"Best alternative ({best.name}) only saves "
                 f"{best.minutes_saved_vs_baseline:.0f} min; hysteresis gate suppresses "
-                "switches under 15 min."
+                f"switches under {min_savings} min."
             ),
             net_minutes_saved=max(0.0, best.minutes_saved_vs_baseline),
             catch_probability=best.catch_probability,
@@ -68,14 +69,15 @@ def evaluate_switch_policy(
         )
 
     if not passes_reliability:
+        min_prob_pct = f"{settings.hysteresis_min_catch_prob:.0%}"
         return SwitchDecision(
             should_switch=False,
             recommended_stop_id=None,
             recommended_stop_name=None,
             headline="Stay on Trunk Bus — Stranded-passenger guard triggered",
             reason=(
-                f"Onward bus survival P(catch)={best.catch_probability:.0%} is below 80% "
-                "and no RideCheap backup fits your budget."
+                f"Onward bus survival P(catch)={best.catch_probability:.0%} is below "
+                f"{min_prob_pct} and no RideCheap backup fits your budget."
             ),
             net_minutes_saved=best.minutes_saved_vs_baseline,
             catch_probability=best.catch_probability,
@@ -83,8 +85,8 @@ def evaluate_switch_policy(
             recommended_option_id=baseline.id,
         )
 
-    drop_id = best.drop_stop_id or "ALWL"
-    drop_name = best.drop_stop_name or "Alwal (Rythu Bazar / Junction)"
+    drop_id = best.drop_stop_id or (best.stops[1] if len(best.stops) > 2 else best.stops[0])
+    drop_name = best.drop_stop_name or drop_id
     short_drop = drop_name.split(" (")[0].split(" X ")[0].split(" Bus")[0]
     is_inbound_regional = baseline.stops[0] in {"GDK", "SHMP"} and baseline.stops[-1] not in {
         "GDK",
@@ -103,7 +105,7 @@ def evaluate_switch_policy(
         recommended_stop_name=drop_name,
         headline=action_headline,
         reason=(
-            f"Switch via {best.name} avoids Secunderabad bottleneck "
+            f"Switch via {best.name} improves arrival over {baseline.name} "
             f"(P(catch)={best.catch_probability:.0%}, ₹{best.cost.total_cost_inr:.0f} total)."
         ),
         net_minutes_saved=best.minutes_saved_vs_baseline,

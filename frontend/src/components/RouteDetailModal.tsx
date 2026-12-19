@@ -1,5 +1,6 @@
+import { useEffect } from "react";
 import { ExternalLink, Navigation, X } from "lucide-react";
-import { formatCostRange, formatDurationRange } from "../lib/api";
+import { formatCostRange, formatDurationRange, sanitizeDeepLink } from "../lib/api";
 import type { RouteOption } from "../types/api";
 
 interface RouteDetailModalProps {
@@ -19,9 +20,21 @@ export function RouteDetailModal({
   onStartNavigation,
   onOpenRideCategories,
 }: RouteDetailModalProps) {
+  useEffect(() => {
+    if (!route) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [route, onClose]);
+
   if (!route) return null;
 
   const cheapestGroup = route.drop_ridecheap_groups?.[0];
+  const cheapestSafeHref = cheapestGroup?.provider_links[0]
+    ? sanitizeDeepLink(cheapestGroup.provider_links[0].deep_link_uri)
+    : null;
   const finalArriveWindow = route.hops[route.hops.length - 1]?.arrive_window;
 
   return (
@@ -29,6 +42,9 @@ export function RouteDetailModal({
       role="dialog"
       aria-modal="true"
       aria-label={route.name}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
       className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/45 p-0 sm:items-center sm:p-4"
     >
       <div className="flex max-h-[88vh] w-full flex-col overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:max-w-lg sm:rounded-2xl">
@@ -87,6 +103,7 @@ export function RouteDetailModal({
                 <button
                   key={hop.step_number}
                   type="button"
+                  aria-expanded={isFocused}
                   onClick={() => {
                     onSelectHop(isFocused ? null : hop.step_number);
                   }}
@@ -143,7 +160,9 @@ export function RouteDetailModal({
                         ? "₹0 (Mahalakshmi)"
                         : hop.fare_inr > 0
                           ? `₹${Math.round(hop.fare_inr)}`
-                          : "Bus ticket included"}
+                          : hop.mode === "walk"
+                            ? "Free"
+                            : "Included"}
                     </span>
                   </div>
 
@@ -184,9 +203,10 @@ export function RouteDetailModal({
                 </div>
 
                 <div className="flex items-center gap-1.5">
-                  {cheapestGroup.provider_links[0] && (
+                  {cheapestGroup.provider_links[0] && cheapestSafeHref && (
                     <a
-                      href={cheapestGroup.provider_links[0].deep_link_uri}
+                      href={cheapestSafeHref}
+                      rel="noopener noreferrer"
                       className="inline-flex items-center gap-1 rounded-lg bg-green-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-green-700"
                     >
                       Book {cheapestGroup.provider_links[0].provider.split(" ")[0]}

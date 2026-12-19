@@ -4,19 +4,23 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 import uuid
 from collections.abc import Coroutine
 from math import ceil, floor
 
-import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from mangum import Mangum
 
 from config import Settings, get_settings
-from data.aws_services import emit_cloudwatch_metrics, generate_bedrock_advice
+from data.aws_services import (
+    _get_ddb_table,
+    emit_cloudwatch_metrics,
+    generate_bedrock_advice,
+)
 from data.google_maps import search_places
 from data.gtfs_loader import load_corridor_graph
 from data.live_flights import LiveFlightOffer, fetch_live_flight_offers
@@ -57,6 +61,8 @@ from models import (
     StopNode,
 )
 
+logger = logging.getLogger(__name__)
+
 
 def create_app() -> FastAPI:
     """Construct and configure the FastAPI application."""
@@ -73,6 +79,10 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    @app.get("/")
+    async def root() -> dict[str, str]:
+        return {"service": "fastroute", "status": "ok", "health": "/health"}
 
     @app.get("/health", response_model=HealthResponse)
     async def health() -> HealthResponse:
@@ -161,10 +171,15 @@ def create_app() -> FastAPI:
         graph = load_corridor_graph()
         if req.pickup_id not in graph.stops or req.destination_id not in graph.stops:
             raise HTTPException(status_code=404, detail="Unknown pickup or destination stop id.")
+        if req.pickup_id == req.destination_id:
+            raise HTTPException(
+                status_code=400, detail="Pickup and destination must be different."
+            )
         pickup = graph.stops[req.pickup_id]
         dest = graph.stops[req.destination_id]
+        depart_dt = _parse_departure_dt(req.departure_time)
         segments, weather = await asyncio.gather(
-            fetch_corridor_segments(graph, cfg),
+            fetch_corridor_segments(graph, cfg, depart_dt=depart_dt),
             fetch_corridor_weather(
                 cfg,
                 lat=dest.lat,
@@ -179,24 +194,36 @@ def create_app() -> FastAPI:
         )
         if seg is None:
             seg = next(
-                (s for s in segments if s.from_id == "ALWL" and s.to_id == "GDM"),
-                segments[0],
+                (
+                    s
+                    for s in segments
+                    if s.from_id == req.destination_id and s.to_id == req.pickup_id
+                ),
+                None,
             )
+        if seg is not None:
+            distance_km = seg.distance_km
+            duration_min = seg.effective_duration_min
+        else:
+            straight_km = haversine_km(pickup.lat, pickup.lon, dest.lat, dest.lon)
+            distance_km = round(max(1.0, straight_km * 1.25), 2)
+            duration_min = round(max(5.0, (distance_km / 28.0) * 60.0), 1)
         quotes = estimate_ridecheap_quotes(
             pickup=pickup,
             destination=dest,
-            distance_km=seg.distance_km,
-            traffic_duration_min=seg.effective_duration_min,
+            distance_km=distance_km,
+            traffic_duration_min=duration_min,
             luggage_mode=req.luggage_mode,
             night_safety=req.night_safety,
             weather=weather,
+            depart_dt=depart_dt,
         )
         groups = group_ridecheap_by_category(quotes)
         return RideCheapResponse(
             pickup=pickup,
             destination=dest,
-            distance_km=seg.distance_km,
-            estimated_duration_min=seg.effective_duration_min,
+            distance_km=distance_km,
+            estimated_duration_min=duration_min,
             quotes=quotes,
             groups=groups,
             cheapest_quote=quotes[0],
@@ -209,7 +236,7 @@ def _persist_decision(response: OptimizeResponse, settings: Settings) -> None:
     if not settings.ddb_table:
         return
     try:
-        ddb = boto3.resource("dynamodb", region_name=settings.aws_region).Table(settings.ddb_table)
+        ddb = _get_ddb_table(settings.ddb_table, settings.aws_region)
         ddb.put_item(
             Item={
                 "pk": f"decision:{int(time.time())}:{uuid.uuid4().hex[:8]}",
@@ -219,7 +246,8 @@ def _persist_decision(response: OptimizeResponse, settings: Settings) -> None:
                 "payload": json.dumps(response.switch_decision.model_dump()),
             }
         )
-    except (BotoCoreError, ClientError):
+    except (BotoCoreError, ClientError) as exc:
+        logger.warning("Failed to persist decision to DynamoDB: %s", type(exc).__name__)
         return
 
 
@@ -227,8 +255,13 @@ def _to_stop_node(
     place: PlacePoint,
     role: str,
     fallback_id: str,
+    known_stop_ids: set[str] | None = None,
 ) -> StopNode:
-    node_id = fallback_id if place.id == "CUSTOM" else place.id
+    node_id = (
+        fallback_id
+        if (place.id == "CUSTOM" or (known_stop_ids is not None and place.id not in known_stop_ids))
+        else place.id
+    )
     return StopNode(
         id=node_id,
         name=place.name,
@@ -259,15 +292,20 @@ async def _evaluate_corridor(req: OptimizeRequest, persist: bool) -> OptimizeRes
     )
 
     if has_custom_origin or has_custom_dest:
+        known_ids = set(graph.stops.keys())
+        if not has_custom_origin and req.origin_id not in known_ids:
+            raise HTTPException(status_code=404, detail="Unknown origin stop id.")
+        if not has_custom_dest and req.destination_id not in known_ids:
+            raise HTTPException(status_code=404, detail="Unknown destination stop id.")
         origin_node = (
-            _to_stop_node(req.origin_place, "origin", "CUSTOM_ORIGIN")
+            _to_stop_node(req.origin_place, "origin", "CUSTOM_ORIGIN", known_ids)
             if has_custom_origin and req.origin_place is not None
-            else graph.stops.get(req.origin_id, graph.stops["GDK"])
+            else graph.stops[req.origin_id]
         )
         dest_node = (
-            _to_stop_node(req.destination_place, "destination", "CUSTOM_DEST")
+            _to_stop_node(req.destination_place, "destination", "CUSTOM_DEST", known_ids)
             if has_custom_dest and req.destination_place is not None
-            else graph.stops.get(req.destination_id, graph.stops["GDM"])
+            else graph.stops[req.destination_id]
         )
         if haversine_km(origin_node.lat, origin_node.lon, dest_node.lat, dest_node.lon) < 0.1:
             raise HTTPException(

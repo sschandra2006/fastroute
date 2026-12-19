@@ -284,7 +284,9 @@ async def ensure_open_datasets_loaded(
                 if needed:
                     s3_obj = await asyncio.to_thread(s3_read_json, s3_name, settings)
                     if s3_obj is not None:
-                        path.write_text(json.dumps(s3_obj), encoding="utf-8")
+                        await asyncio.to_thread(
+                            path.write_text, json.dumps(s3_obj), "utf-8"
+                        )
             need_st = not _is_fresh(_STATIONS_INDEX_PATH)
             need_tr = not _is_fresh(_TRAINS_INDEX_PATH)
             need_ap = not _is_fresh(_AIRPORTS_INDEX_PATH)
@@ -311,7 +313,7 @@ async def ensure_open_datasets_loaded(
                                 tr_b = res.content
                             elif tag == "ap":
                                 ap_b = res.content
-                    _build_indexes_sync(st_b, tr_b, ap_b)
+                    await asyncio.to_thread(_build_indexes_sync, st_b, tr_b, ap_b)
                     if settings and settings.s3_bucket:
                         prefix = settings.s3_open_data_prefix
                         for path, s3_name in (
@@ -320,13 +322,15 @@ async def ensure_open_datasets_loaded(
                             (_AIRPORTS_INDEX_PATH, f"{prefix}/airports_in.json"),
                         ):
                             if path.exists():
-                                data = json.loads(path.read_text(encoding="utf-8"))
+                                raw_txt = await asyncio.to_thread(path.read_text, "utf-8")
+                                data = json.loads(raw_txt)
                                 await asyncio.to_thread(s3_write_json, s3_name, data, settings)
             except (httpx.HTTPError, OSError, ValueError):
                 pass
         with contextlib.suppress(OSError, ValueError):
-            _hydrate_from_disk()
-        _LOADED = True
+            await asyncio.to_thread(_hydrate_from_disk)
+        if _STATIONS_INDEX_PATH.exists() and _AIRPORTS_INDEX_PATH.exists():
+            _LOADED = True
 
 
 def get_rail_hubs(major_only: bool = True) -> tuple[TransitHub, ...]:
@@ -475,14 +479,30 @@ def find_real_trains_between(
                 for k in range(best_i, best_j + 1)
             ]
             if len(sub) >= 2:
-                seg_ratio = (best_j - best_i) / max(1, len(pts_raw) - 1)
-                full_km = float(row["km"]) or direct * 1.15  # type: ignore[arg-type]
+                cum_km = 0.0
+                seg_km = 0.0
+                for k in range(1, len(pts_raw)):
+                    d_step = dist_km(
+                        float(pts_raw[k - 1][0]),
+                        float(pts_raw[k - 1][1]),
+                        float(pts_raw[k][0]),
+                        float(pts_raw[k][1]),
+                    )
+                    cum_km += d_step
+                    if best_i < k <= best_j:
+                        seg_km += d_step
+                seg_ratio = (
+                    seg_km / cum_km
+                    if cum_km > 0.1
+                    else (best_j - best_i) / max(1, len(pts_raw) - 1)
+                )
+                full_km = float(row["km"]) or max(cum_km, direct * 1.15)  # type: ignore[arg-type]
                 full_dur = float(row["dur"]) or max(45.0, (full_km / 60.0) * 60.0)  # type: ignore[arg-type]
                 est_km = round(max(direct * 1.02, full_km * seg_ratio), 1)
                 est_dur = round(max(45.0, full_dur * seg_ratio), 1)
                 dep_str = str(row["dep"])
                 wait_pen = 0.0
-                if depart_dt is not None:
+                if depart_dt is not None and a_code and fc == a_code:
                     w = minutes_until_departure(dep_str, depart_dt)
                     if w is not None:
                         wait_pen = w * 0.65
@@ -558,7 +578,10 @@ async def fetch_overpass_bus_and_metro(
         async with httpx.AsyncClient(timeout=min(3.5, settings.http_timeout_seconds)) as client:
             resp = await client.post(_OVERPASS_URL, data={"data": query})
             resp.raise_for_status()
-            for idx, el in enumerate(resp.json().get("elements", [])):
+            payload = resp.json()
+            if payload.get("remark") and not payload.get("elements"):
+                return [], []
+            for idx, el in enumerate(payload.get("elements", [])):
                 tags = el.get("tags") or {}
                 name = str(tags.get("name") or "").strip()
                 if not name:
@@ -591,17 +614,24 @@ async def fetch_overpass_bus_and_metro(
     except (httpx.HTTPError, KeyError, TypeError, ValueError):
         return [], []
 
-    _OVERPASS_CACHE[key] = (now + max(600.0, float(settings.cache_ttl_seconds)), buses, metros)
-    await asyncio.to_thread(
-        ddb_cache_put,
-        f"overpass:{key[0]}:{key[1]}",
-        {
-            "buses": [h.__dict__ for h in buses],
-            "metros": [h.__dict__ for h in metros],
-        },
-        max(600, int(settings.cache_ttl_seconds)),
-        settings,
-    )
+    if buses or metros:
+        _OVERPASS_CACHE[key] = (
+            now + max(600.0, float(settings.cache_ttl_seconds)),
+            buses,
+            metros,
+        )
+        await asyncio.to_thread(
+            ddb_cache_put,
+            f"overpass:{key[0]}:{key[1]}",
+            {
+                "buses": [h.__dict__ for h in buses],
+                "metros": [h.__dict__ for h in metros],
+            },
+            max(600, int(settings.cache_ttl_seconds)),
+            settings,
+        )
+    else:
+        _OVERPASS_CACHE[key] = (now + 30.0, [], [])
     return buses, metros
 
 

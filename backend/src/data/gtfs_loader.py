@@ -2,17 +2,23 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import logging
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 import boto3
+from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 from config import Settings, get_settings
 from models import StopNode
+
+logger = logging.getLogger(__name__)
+_S3_CFG = Config(connect_timeout=1.5, read_timeout=3.0, retries={"max_attempts": 1})
 
 LOCAL_GRAPH_PATH = Path(__file__).resolve().parent / "corridor_graph.json"
 
@@ -73,11 +79,13 @@ def _fetch_from_s3(settings: Settings) -> dict[str, Any] | None:
     if not settings.s3_bucket:
         return None
     try:
-        client = boto3.client("s3", region_name=settings.aws_region)
+        client = boto3.client("s3", region_name=settings.aws_region, config=_S3_CFG)
         resp = client.get_object(Bucket=settings.s3_bucket, Key=settings.corridor_s3_key)
-        payload = resp["Body"].read().decode("utf-8")
+        with contextlib.closing(resp["Body"]) as body:
+            payload = body.read().decode("utf-8")
         return dict(json.loads(payload))
-    except (BotoCoreError, ClientError, ValueError, KeyError):
+    except (BotoCoreError, ClientError, ValueError, KeyError) as exc:
+        logger.warning("Failed to load corridor graph from S3: %s", type(exc).__name__)
         return None
 
 

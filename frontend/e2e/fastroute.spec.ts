@@ -381,9 +381,9 @@ test.describe("Fast Route End-to-End Suite", () => {
     await expect(page.getByRole("button", { name: /Express Train/ }).first()).toBeVisible();
     await expect(page.getByRole("button", { name: /Ferry \/ Ship/ })).toBeVisible();
 
-    await page.getByRole("tab", { name: "Train" }).click();
+    await page.getByRole("button", { name: "Train", exact: true }).click();
     await expect(page.getByRole("button", { name: /Express Train/ }).first()).toBeVisible();
-    await page.getByRole("tab", { name: "All" }).click();
+    await page.getByRole("button", { name: "All", exact: true }).click();
 
     await expect(page.getByRole("button", { name: "Pin From" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Pin To" })).toBeVisible();

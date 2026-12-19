@@ -92,11 +92,13 @@ async def _fetch_live_weather_only(
             hum = round(float(gdata.get("relativeHumidity", 65.0)), 1)
             vis_obj = gdata.get("visibility") or {}
             vis_val = float(vis_obj.get("distance", 10.0))
-            vis_m = (
-                vis_val * 1000.0
-                if str(vis_obj.get("unit", "KILOMETERS")).upper() == "KILOMETERS"
-                else vis_val
-            )
+            vis_unit = str(vis_obj.get("unit", "KILOMETERS")).upper()
+            if vis_unit == "KILOMETERS":
+                vis_m = vis_val * 1000.0
+            elif vis_unit == "MILES":
+                vis_m = vis_val * 1609.344
+            else:
+                vis_m = vis_val
             wind_kmh = round(
                 float(((gdata.get("wind") or {}).get("speed") or {}).get("value", 8.0)),
                 1,
@@ -244,7 +246,7 @@ async def _fetch_terrain_elevation(
             )
             resp.raise_for_status()
             raw = resp.json().get("elevation", [])
-            if isinstance(raw, list) and len(raw) >= 2:
+            if isinstance(raw, list) and len(raw) >= 2 and all(v is not None for v in raw):
                 elevs = [float(v) for v in raw]
                 source = "copernicus_dem"
         except (httpx.HTTPError, KeyError, TypeError, ValueError):
@@ -319,7 +321,8 @@ async def fetch_corridor_weather(
         source=w_src,
     )
 
-    _WEATHER_CACHE[cache_key] = (now + settings.cache_ttl_seconds, snapshot)
+    ttl = settings.cache_ttl_seconds if w_src in {"google_weather", "open_meteo"} else 30
+    _WEATHER_CACHE[cache_key] = (now + ttl, snapshot)
     if snapshot.source in {"google_weather", "open_meteo"}:
         await asyncio.to_thread(
             ddb_cache_put,

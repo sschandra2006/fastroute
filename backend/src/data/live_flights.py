@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import asdict, dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -163,7 +163,7 @@ async def fetch_live_flight_offers(
             else now_ist.strftime("%Y-%m-%d")
         )
     else:
-        dep_date = (now_ist + timedelta(days=1)).strftime("%Y-%m-%d")
+        dep_date = now_ist.strftime("%Y-%m-%d")
     cache_key = (origin_iata, dest_iata, dep_date)
     now = time.time()
     cached = _OFFER_CACHE.get(cache_key)
@@ -228,7 +228,7 @@ async def fetch_live_flight_offers(
         if settings.aviationstack_key and not offers:
             try:
                 resp = await client.get(
-                    "http://api.aviationstack.com/v1/flights",
+                    "https://api.aviationstack.com/v1/flights",
                     params={
                         "access_key": settings.aviationstack_key,
                         "dep_iata": origin_iata,

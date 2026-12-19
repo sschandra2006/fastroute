@@ -75,7 +75,6 @@ Resources:
   FastRouteStateTable:
     Type: AWS::DynamoDB::Table
     Properties:
-      TableName: FastRouteState
       BillingMode: PAY_PER_REQUEST
       AttributeDefinitions:
         - AttributeName: pk
@@ -90,14 +89,18 @@ Resources:
   SwitchAlertsTopic:
     Type: AWS::SNS::Topic
     Properties:
-      TopicName: FastRouteSwitchAlerts
+      TopicName: !Sub "${AWS::StackName}-SwitchAlerts"
 
   FastRouteHttpApi:
     Type: AWS::Serverless::HttpApi
     Properties:
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 20
+        ThrottlingRateLimit: 10
       CorsConfiguration:
-        AllowOrigins:
-          - "*"
+        AllowOrigins: !Split
+          - ","
+          - !Ref CorsOrigins
         AllowMethods:
           - GET
           - POST
@@ -112,7 +115,7 @@ Resources:
       CodeUri: backend/
       Handler: src.main.handler
       Policies:
-        - S3CrudPolicy:
+        - S3ReadPolicy:
             BucketName: !Ref CorridorDataBucket
         - DynamoDBCrudPolicy:
             TableName: !Ref FastRouteStateTable
@@ -125,11 +128,14 @@ Resources:
             - Effect: Allow
               Action:
                 - bedrock:InvokeModel
-              Resource: !Sub "arn:aws:bedrock:${AWS::Region}::foundation-model/*"
+              Resource: !Sub "arn:aws:bedrock:${AWS::Region}::foundation-model/${BedrockModelId}"
             - Effect: Allow
               Action:
                 - cloudwatch:PutMetricData
               Resource: "*"
+              Condition:
+                StringEquals:
+                  cloudwatch:namespace: FastRoute/Optimizer
       Events:
         ApiProxy:
           Type: HttpApi
@@ -150,7 +156,7 @@ Resources:
       CodeUri: backend/
       Handler: src.monitor_handler.handler
       Policies:
-        - S3CrudPolicy:
+        - S3ReadPolicy:
             BucketName: !Ref CorridorDataBucket
         - DynamoDBCrudPolicy:
             TableName: !Ref FastRouteStateTable
@@ -203,6 +209,43 @@ Resources:
               StringEquals:
                 AWS:SourceArn: !Sub "arn:aws:cloudfront::${AWS::AccountId}:distribution/${FastRouteCdn}"
 
+  ApiPrefixRewriteFunction:
+    Type: AWS::CloudFront::Function
+    Properties:
+      Name: !Sub "${AWS::StackName}-ApiPrefixRewrite"
+      AutoPublish: true
+      FunctionConfig:
+        Comment: Strip /api prefix before forwarding to API Gateway HTTP API
+        Runtime: cloudfront-js-2.0
+      FunctionCode: |
+        function handler(event) {
+          var req = event.request;
+          if (req.uri === "/api") {
+            req.uri = "/";
+          } else if (req.uri.indexOf("/api/") === 0) {
+            req.uri = req.uri.substring(4);
+          }
+          return req;
+        }
+
+  SpaRewriteFunction:
+    Type: AWS::CloudFront::Function
+    Properties:
+      Name: !Sub "${AWS::StackName}-SpaRewrite"
+      AutoPublish: true
+      FunctionConfig:
+        Comment: Serve /index.html for extensionless SPA routes without affecting /api/*
+        Runtime: cloudfront-js-2.0
+      FunctionCode: |
+        function handler(event) {
+          var req = event.request;
+          var uri = req.uri;
+          if (!uri.includes(".") && uri !== "/") {
+            req.uri = "/index.html";
+          }
+          return req;
+        }
+
   FastRouteCdn:
     Type: AWS::CloudFront::Distribution
     Properties:
@@ -222,19 +265,20 @@ Resources:
         DefaultCacheBehavior:
           TargetOriginId: FrontendS3Origin
           ViewerProtocolPolicy: redirect-to-https
-          ForwardedValues:
-            QueryString: false
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
+          FunctionAssociations:
+            - EventType: viewer-request
+              FunctionARN: !GetAtt SpaRewriteFunction.FunctionARN
         CacheBehaviors:
           - PathPattern: /api/*
             TargetOriginId: ApiGatewayOrigin
             ViewerProtocolPolicy: redirect-to-https
             AllowedMethods: [GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE]
-            ForwardedValues:
-              QueryString: true
-        CustomErrorResponses:
-          - ErrorCode: 404
-            ResponseCode: 200
-            ResponsePagePath: /index.html
+            CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+            OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac
+            FunctionAssociations:
+              - EventType: viewer-request
+                FunctionARN: !GetAtt ApiPrefixRewriteFunction.FunctionARN
 
   ApiErrorAlarm:
     Type: AWS::CloudWatch::Alarm

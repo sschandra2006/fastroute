@@ -186,8 +186,12 @@ def _parse_aws_routes(
 
 def _effective_aws_departure_iso(depart_dt: datetime | None) -> str:
     now = datetime.now(_IST)
-    if depart_dt is not None and depart_dt > now:
-        return depart_dt.isoformat()
+    if depart_dt is not None:
+        normalized = (
+            depart_dt.astimezone(_IST) if depart_dt.tzinfo else depart_dt.replace(tzinfo=_IST)
+        )
+        if normalized > now:
+            return normalized.isoformat()
     return now.isoformat()
 
 
