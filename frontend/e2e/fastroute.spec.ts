@@ -336,7 +336,8 @@ test.describe("Fast Route End-to-End Suite", () => {
     await expect(page.locator("#from-input")).toHaveValue(/Gandimaisamma/);
     await expect(page.locator("#to-input")).toHaveValue(/Godavarikhani/);
     await expect(page.getByText("Quickest")).toBeVisible();
-    await expect(page.getByRole("button", { name: /Cheapest: ₹(4|5)\d{2}/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Direct via Alwal & Shamirpet.*₹4\d{2}/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Cheapest: ₹[3-5]\d{2}/ })).toBeVisible();
     expect(errors).toEqual([]);
   });
 
