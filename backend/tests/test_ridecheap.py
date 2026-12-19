@@ -16,7 +16,7 @@ def test_ridecheap_sorted_and_cheapest_badged() -> None:
     pickup, dest = _sample_stops()
     quotes = estimate_ridecheap_quotes(pickup, dest, distance_km=13.8, traffic_duration_min=31.0)
 
-    assert len(quotes) == 7
+    assert len(quotes) == 8
     fares = [q.estimated_fare_inr for q in quotes]
     assert fares == sorted(fares)
     assert quotes[0].is_cheapest is True
@@ -37,6 +37,7 @@ def test_ridecheap_deep_links_and_safety_filters() -> None:
 
     assert all(q.vehicle_type != "bike_taxi" for q in quotes)
     for quote in quotes:
+        assert quote.deep_link_uri.startswith("https://")
         assert "17.5015" in quote.deep_link_uri
         assert "17.5476" in quote.deep_link_uri
 
@@ -50,7 +51,7 @@ def test_ridecheap_grouped_three_vehicle_categories_no_repetition() -> None:
     assert [g.vehicle_type for g in groups] == ["bike_taxi", "auto", "cab"]
     assert groups[0].is_cheapest is True
     assert groups[0].fare_range_inr[0] < groups[0].fare_range_inr[1]
-    assert len(groups[0].provider_links) == 2  # Rapido Bike, Uber Moto
+    assert len(groups[0].provider_links) == 3  # Rapido Bike, Ola Bike, Uber Moto
     assert len(groups[1].provider_links) == 3  # Namma Yatri, Ola, Uber Auto
     assert len(groups[2].provider_links) == 2  # Uber Go, Ola Mini
 

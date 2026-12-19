@@ -5,6 +5,7 @@ import {
   parseTime12To24,
 } from "./components/DepartModal";
 import { formatCostRange, formatDurationRange, formatMinutes } from "./lib/api";
+import { getHopBookingLinks, toCitySlug } from "./lib/bookingLinks";
 import {
   buildTrailCoordinates,
   compileRouteTrack,
@@ -121,5 +122,96 @@ describe("3D vehicle track helpers", () => {
     const trail = buildTrailCoordinates(track, mid);
     expect(trail[0]).toEqual([78.4, 17.4]);
     expect(trail[trail.length - 1]).toEqual([mid.lon, mid.lat]);
+  });
+});
+
+describe("booking redirect links", () => {
+  const mkHop = (overrides: Partial<RouteHop>): RouteHop => ({
+    step_number: 1,
+    from_code: "A",
+    to_code: "B",
+    from_id: "A",
+    from_name: "Secunderabad Junction (SC)",
+    to_id: "B",
+    to_name: "Vijayawada Jn (BZA)",
+    mode: "train",
+    bus_or_service: "Satavahana Express #12714 (SC → BZA)",
+    distance_km: 270,
+    duration_min: 240,
+    duration_range_min: [230, 260],
+    traffic_delay_min: 0,
+    traffic_status: "clear",
+    wait_min: 10,
+    depart_offset_min: 10,
+    arrive_offset_min: 250,
+    depart_time: "09:00 AM",
+    arrive_time: "01:00 PM",
+    arrive_window: "12:55–01:15 PM",
+    fare_inr: 250,
+    mahalakshmi_waived: false,
+    geometry: [
+      [17.4344, 78.5018],
+      [16.5186, 80.6199],
+    ],
+    ...overrides,
+  });
+
+  it("redirects trains to IRCTC (with station copy hint) and pre-filled ConfirmTkt", () => {
+    const links = getHopBookingLinks(mkHop({}));
+    expect(links[0].provider).toBe("irctc");
+    expect(links[0].href).toBe("https://www.irctc.co.in/nget/train-search");
+    expect(links[0].copyHint).toBe("SC to BZA");
+    expect(links[1].provider).toBe("confirmtkt");
+    expect(links[1].href).toBe("https://www.confirmtkt.com/rbooking-d/trains/from/SC/to/BZA");
+  });
+
+  it("redirects buses to redBus with clean city slugs", () => {
+    expect(toCitySlug("Hyderabad Bus Stand (MGBS)")).toBe("hyderabad");
+    const links = getHopBookingLinks(
+      mkHop({
+        mode: "trunk",
+        bus_or_service: "TGSRTC Express Bus",
+        from_name: "Hyderabad (MGBS)",
+        to_name: "Vijayawada Bus Stand",
+      }),
+    );
+    expect(links).toHaveLength(1);
+    expect(links[0].provider).toBe("redbus");
+    expect(links[0].href).toBe("https://www.redbus.in/hyderabad-to-vijayawada-bus");
+  });
+
+  it("redirects bike hops to Rapido, Uber, and Ola with exact hop coordinates", () => {
+    const links = getHopBookingLinks(
+      mkHop({
+        mode: "bike_taxi",
+        bus_or_service: "Rapido Bike to Station",
+        from_name: "Godavarikhani Bus Stand",
+        to_name: "MANCHIRYAL (MCI)",
+        geometry: [
+          [18.7485, 79.5125],
+          [18.8787, 79.4488],
+        ],
+      }),
+    );
+    expect(links.map((l) => l.provider)).toEqual(["rapido", "uber", "ola"]);
+    for (const lnk of links) {
+      expect(lnk.href.startsWith("https://")).toBe(true);
+      expect(lnk.href).toContain("18.7485");
+      expect(lnk.href).toContain("18.8787");
+    }
+  });
+
+  it("redirects flights to Google Flights with airport IATA codes", () => {
+    const links = getHopBookingLinks(
+      mkHop({
+        mode: "airplane",
+        bus_or_service: "Live Flight 6E 202 (HYD → DEL · non-stop)",
+        from_name: "Hyderabad Airport (HYD)",
+        to_name: "Delhi Airport (DEL)",
+      }),
+    );
+    expect(links[0].provider).toBe("flights");
+    expect(links[0].href).toContain("HYD");
+    expect(links[0].href).toContain("DEL");
   });
 });

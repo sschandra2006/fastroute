@@ -1,6 +1,7 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { ExternalLink, Navigation, X } from "lucide-react";
 import { formatCostRange, formatDurationRange, sanitizeDeepLink } from "../lib/api";
+import { getHopBookingLinks } from "../lib/bookingLinks";
 import type { RouteOption } from "../types/api";
 
 interface RouteDetailModalProps {
@@ -20,6 +21,8 @@ export function RouteDetailModal({
   onStartNavigation,
   onOpenRideCategories,
 }: RouteDetailModalProps) {
+  const [copiedHint, setCopiedHint] = useState<string | null>(null);
+
   useEffect(() => {
     if (!route) return;
     const onKey = (e: KeyboardEvent) => {
@@ -28,6 +31,12 @@ export function RouteDetailModal({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [route, onClose]);
+
+  useEffect(() => {
+    if (!copiedHint) return;
+    const t = window.setTimeout(() => setCopiedHint(null), 2600);
+    return () => window.clearTimeout(t);
+  }, [copiedHint]);
 
   if (!route) return null;
 
@@ -99,15 +108,23 @@ export function RouteDetailModal({
           <div className="space-y-2.5">
             {route.hops.map((hop) => {
               const isFocused = focusedHopStep === hop.step_number;
+              const hopLinks = getHopBookingLinks(hop);
               return (
-                <button
+                <div
                   key={hop.step_number}
-                  type="button"
+                  role="button"
+                  tabIndex={0}
                   aria-expanded={isFocused}
                   onClick={() => {
                     onSelectHop(isFocused ? null : hop.step_number);
                   }}
-                  className={`w-full rounded-xl border p-3 text-left transition ${
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      onSelectHop(isFocused ? null : hop.step_number);
+                    }
+                  }}
+                  className={`w-full cursor-pointer rounded-xl border p-3 text-left transition focus:outline-none focus-visible:ring-2 focus-visible:ring-green-600 ${
                     isFocused
                       ? "border-green-600 bg-green-50/40"
                       : "border-slate-200 bg-slate-50/50 hover:border-slate-300"
@@ -176,10 +193,66 @@ export function RouteDetailModal({
                       ))}
                     </ul>
                   )}
-                </button>
+
+                  {hopLinks.length > 0 && (
+                    <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-slate-200/70 pt-2">
+                      {hopLinks.map((lnk) => {
+                        const safe = sanitizeDeepLink(lnk.href);
+                        if (!safe) return null;
+                        const isPrimary =
+                          lnk.provider === "irctc" ||
+                          lnk.provider === "redbus" ||
+                          lnk.provider === "flights";
+                        return (
+                          <a
+                            key={lnk.label}
+                            href={safe}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title={
+                              lnk.autoFills
+                                ? `Opens ${lnk.label} with From → To pre-filled`
+                                : lnk.copyHint
+                                  ? `Copies "${lnk.copyHint}" so you can paste it in the app`
+                                  : undefined
+                            }
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (lnk.copyHint && navigator.clipboard) {
+                                void navigator.clipboard.writeText(lnk.copyHint).catch(() => {});
+                                setCopiedHint(
+                                  lnk.copyMessage ??
+                                    `Copied "${lnk.copyHint}" — paste into booking search`,
+                                );
+                              }
+                            }}
+                            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
+                              isPrimary
+                                ? "bg-green-600 text-white hover:bg-green-700"
+                                : "border border-slate-200 bg-white text-slate-800 hover:border-green-600 hover:bg-green-50 hover:text-green-800"
+                            }`}
+                          >
+                            {lnk.label}
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               );
             })}
           </div>
+
+          {copiedHint && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="rounded-lg border border-green-200 bg-green-50 px-3 py-1.5 text-[11px] font-medium text-green-800"
+            >
+              {copiedHint}
+            </div>
+          )}
 
           {cheapestGroup && route.drop_stop_name && (
             <div className="rounded-xl border border-slate-200 bg-white p-3">
@@ -206,6 +279,7 @@ export function RouteDetailModal({
                   {cheapestGroup.provider_links[0] && cheapestSafeHref && (
                     <a
                       href={cheapestSafeHref}
+                      target="_blank"
                       rel="noopener noreferrer"
                       className="inline-flex items-center gap-1 rounded-lg bg-green-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-green-700"
                     >
