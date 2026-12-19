@@ -9,6 +9,7 @@ export default defineConfig({
       output: {
         manualChunks: {
           maplibre: ["maplibre-gl"],
+          three: ["three"],
           react: ["react", "react-dom"],
         },
       },

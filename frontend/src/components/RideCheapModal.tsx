@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { Bike, Car, ExternalLink, X } from "lucide-react";
 import { formatCostRange, sanitizeDeepLink } from "../lib/api";
 import type { RideCategoryGroup } from "../types/api";
@@ -25,6 +25,8 @@ export function RideCheapModal({
   groups,
   onClose,
 }: RideCheapModalProps) {
+  const [copiedNote, setCopiedNote] = useState<string | null>(null);
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -33,6 +35,12 @@ export function RideCheapModal({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
+
+  useEffect(() => {
+    if (!copiedNote) return;
+    const t = window.setTimeout(() => setCopiedNote(null), 3200);
+    return () => window.clearTimeout(t);
+  }, [copiedNote]);
 
   if (!open) return null;
 
@@ -66,6 +74,16 @@ export function RideCheapModal({
             <X className="h-5 w-5" />
           </button>
         </div>
+
+        {copiedNote && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="mt-2 rounded-lg border border-green-200 bg-green-50 px-3 py-1.5 text-[11px] font-medium text-green-800"
+          >
+            {copiedNote}
+          </div>
+        )}
 
         <div className="mt-3 flex-1 space-y-3 overflow-y-auto">
           {groups.length === 0 && (
@@ -115,11 +133,29 @@ export function RideCheapModal({
                 {group.provider_links.map((link) => {
                   const safeHref = sanitizeDeepLink(link.deep_link_uri);
                   if (!safeHref) return null;
+                  const needsCopy =
+                    link.provider.startsWith("Rapido") ||
+                    link.provider.startsWith("Namma Yatri");
+                  const routePair = `${pickupName} → ${destinationName}`;
                   return (
                     <a
                       key={link.provider}
                       href={safeHref}
+                      target="_blank"
                       rel="noopener noreferrer"
+                      title={
+                        needsCopy
+                          ? `Copies "${routePair}" — paste pickup/drop in app`
+                          : `Opens ${link.provider} with pickup & drop pre-filled`
+                      }
+                      onClick={() => {
+                        if (needsCopy && navigator.clipboard) {
+                          void navigator.clipboard.writeText(routePair).catch(() => {});
+                          setCopiedNote(
+                            `Copied "${routePair}" — ${link.provider.split(" ")[0]} doesn't support public web auto-fill; paste it in the app (Uber/Ola auto-fill directly).`,
+                          );
+                        }
+                      }}
                       className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-semibold text-slate-800 hover:border-green-600 hover:bg-green-50 hover:text-green-800"
                     >
                       {link.provider} · ₹{Math.round(link.estimated_fare_inr)}

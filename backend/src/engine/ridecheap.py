@@ -57,6 +57,17 @@ _TARIFF_MODELS: tuple[_TariffModel, ...] = (
         speed_factor=0.90,
     ),
     _TariffModel(
+        provider="Ola Bike",
+        vehicle_type="bike_taxi",
+        base_fare=21.0,
+        per_km=5.7,
+        per_min=0.72,
+        min_fare=37.0,
+        pricing_label="Traffic-Adjusted Tariff Estimate",
+        scheme="olacabs",
+        speed_factor=0.90,
+    ),
+    _TariffModel(
         provider="Namma Yatri Auto",
         vehicle_type="auto",
         base_fare=30.0,
@@ -115,30 +126,31 @@ _TARIFF_MODELS: tuple[_TariffModel, ...] = (
 
 
 def _build_deep_link(scheme: str, pickup: StopNode, destination: StopNode) -> str:
+    """Build universal HTTPS booking URLs that work on desktop browsers and launch mobile apps."""
     p_name = quote(pickup.name, safe="")
     d_name = quote(destination.name, safe="")
     if scheme == "uber":
         return (
-            f"uber://?action=setPickup"
+            f"https://m.uber.com/ul/?action=setPickup"
             f"&pickup[latitude]={pickup.lat}&pickup[longitude]={pickup.lon}"
-            f"&pickup[nickname]={p_name}"
+            f"&pickup[nickname]={p_name}&pickup[formatted_address]={p_name}"
             f"&dropoff[latitude]={destination.lat}&dropoff[longitude]={destination.lon}"
-            f"&dropoff[nickname]={d_name}"
+            f"&dropoff[nickname]={d_name}&dropoff[formatted_address]={d_name}"
         )
     if scheme == "olacabs":
         return (
-            f"olacabs://app/launch?lat={pickup.lat}&lng={pickup.lon}"
+            f"https://book.olacabs.com/?lat={pickup.lat}&lng={pickup.lon}"
             f"&drop_lat={destination.lat}&drop_lng={destination.lon}"
-            f"&pickup_name={p_name}&drop_name={d_name}"
+            f"&address={p_name}&drop_address={d_name}"
         )
     if scheme == "nammayatri":
         return (
-            f"nammayatri://open?srcLat={pickup.lat}&srcLon={pickup.lon}"
+            f"https://www.nammayatri.in/?srcLat={pickup.lat}&srcLon={pickup.lon}"
             f"&dstLat={destination.lat}&dstLon={destination.lon}"
             f"&srcName={p_name}&dstName={d_name}"
         )
     return (
-        f"rapido://book?pickup_lat={pickup.lat}&pickup_lng={pickup.lon}"
+        f"https://www.rapido.bike/?pickup_lat={pickup.lat}&pickup_lng={pickup.lon}"
         f"&drop_lat={destination.lat}&drop_lng={destination.lon}"
         f"&pickup_name={p_name}&drop_name={d_name}"
     )
