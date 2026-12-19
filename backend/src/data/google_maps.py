@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import dataclass
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -110,6 +112,7 @@ async def fetch_google_routes(
     api_key: str,
     alternatives: bool = False,
     travel_mode: str = "DRIVE",
+    depart_dt: datetime | None = None,
 ) -> list[LiveRoadRoute]:
     """Call Google Routes API v2 with TRAFFIC_AWARE live routing (DRIVE or TRANSIT)."""
     if not api_key:
@@ -144,6 +147,15 @@ async def fetch_google_routes(
         "travelMode": travel_mode,
         "units": "METRIC",
     }
+    if depart_dt is not None:
+        now_ist = datetime.now(ZoneInfo("Asia/Kolkata"))
+        target_dt = (
+            depart_dt.astimezone(ZoneInfo("Asia/Kolkata"))
+            if depart_dt.tzinfo
+            else depart_dt.replace(tzinfo=ZoneInfo("Asia/Kolkata"))
+        )
+        if target_dt > now_ist + timedelta(minutes=2):
+            body["departureTime"] = target_dt.isoformat()
     if travel_mode == "DRIVE":
         body["routingPreference"] = "TRAFFIC_AWARE"
         body["computeAlternativeRoutes"] = alternatives

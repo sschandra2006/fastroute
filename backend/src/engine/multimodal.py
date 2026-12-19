@@ -14,6 +14,7 @@ from data.live_hubs import (
     get_airport_hubs,
     get_major_gateway_airport_ids,
     get_rail_hubs,
+    minutes_until_departure,
 )
 from data.multimodal_hubs import (
     BUS_HUBS,
@@ -349,6 +350,57 @@ def _metro_corridor_polyline(
     return [(hub_a.lat, hub_a.lon), *[pt for _, pt in mids], (hub_b.lat, hub_b.lon)]
 
 
+def _urban_rail_wait_min(base_dt: datetime, default_wait: float) -> tuple[float, bool]:
+    """Return realistic wait minutes accounting for 23:30–05:30 night closure."""
+    mod = base_dt.hour * 60 + base_dt.minute
+    if 330 <= mod <= 1410:
+        return default_wait, False
+    wait = (330 - mod) % 1440
+    return float(max(default_wait, wait)), True
+
+
+def _rail_wait_min(
+    departure_str: str | None,
+    station_arrive_dt: datetime,
+    default_wait: float = 35.0,
+) -> float:
+    if not departure_str:
+        return default_wait
+    wait = minutes_until_departure(departure_str, station_arrive_dt, min_buffer_min=20.0)
+    if wait is None:
+        return default_wait
+    return round(min(720.0, max(20.0, wait)), 1)
+
+
+def _rank_flights_for_time(
+    offers: list[LiveFlightOffer],
+    base_dt: datetime,
+    airport_transfer_min: float = 30.0,
+) -> list[tuple[LiveFlightOffer, float]]:
+    """Order live flights by departure feasibility after airport check-in & compute wait."""
+    ready_dt = base_dt + timedelta(minutes=airport_transfer_min + 90.0)
+    ranked: list[tuple[int, float, LiveFlightOffer, float]] = []
+    for offer in offers:
+        wait_min = 90.0
+        missed = 0
+        if offer.departure_iso:
+            try:
+                dep_parsed = datetime.fromisoformat(offer.departure_iso.replace("Z", "+00:00"))
+                if dep_parsed.tzinfo is None and base_dt.tzinfo is not None:
+                    dep_parsed = dep_parsed.replace(tzinfo=base_dt.tzinfo)
+                delta_min = (dep_parsed - ready_dt).total_seconds() / 60.0
+                if dep_parsed.date() == base_dt.date() and delta_min < 0:
+                    missed = 1
+                    wait_min = 120.0
+                elif 0 <= delta_min <= 720.0:
+                    wait_min = round(90.0 + delta_min, 1)
+            except ValueError:
+                pass
+        ranked.append((missed, offer.duration_min + wait_min * 0.5, offer, wait_min))
+    ranked.sort(key=lambda item: (item[0], item[1], item[2].price_inr))
+    return [(item[2], item[3]) for item in ranked]
+
+
 def _estimate_train_fare_band(rail_km: float, train_type: str = "") -> tuple[float, float]:
     tp = train_type.strip().upper()
     if tp in {"VB", "RAJ", "SHT", "DRNT"}:
@@ -539,6 +591,12 @@ def add_multimodal_options(
             if 1.5 <= m_km <= 55.0:
                 brand = _metro_brand(m_a[0].id)
                 fare = float(min(60, max(15, round(10 + m_km * 2.5))))
+                m_wait, m_closed = _urban_rail_wait_min(base_dt, 6.0)
+                m_note = (
+                    "Night closure (23:30–05:30): resumes at 05:30 AM."
+                    if m_closed
+                    else "Traffic-free city metro corridor + feeder ride."
+                )
                 opt, st = _build_hub_chain_option(
                     "metro_rail",
                     f"{brand} ({m_a[0].code} → {m_b[0].code})",
@@ -551,13 +609,13 @@ def add_multimodal_options(
                     f"{brand} ({m_a[0].code} → {m_b[0].code})",
                     max(2.0, m_km),
                     round(max(8.0, m_km * 1.9), 1),
-                    6.0,
+                    m_wait,
                     fare,
                     (max(10.0, fare - 5.0), min(65.0, fare + 5.0)),
                     req,
                     base_dt,
                     legs_map,
-                    "Traffic-free city metro corridor + feeder ride.",
+                    m_note,
                     core_points=_metro_corridor_polyline(m_a[0], m_b[0], m_hubs),
                     weather=weather,
                 )
@@ -569,6 +627,12 @@ def add_multimodal_options(
         mm_b = nearest_hub(dest_node.lat, dest_node.lon, MMTS_HUBS, 12.0)
         if mm_a and mm_b and mm_a[0].id != mm_b[0].id:
             mm_km = max(3.0, dist_km(mm_a[0].lat, mm_a[0].lon, mm_b[0].lat, mm_b[0].lon))
+            mm_wait, mm_closed = _urban_rail_wait_min(base_dt, 14.0)
+            mm_note = (
+                "Night closure (23:30–05:30): first MMTS departs 05:30 AM."
+                if mm_closed
+                else "Lowest-cost suburban rail via SCR MMTS + feeder ride."
+            )
             opt, st = _build_hub_chain_option(
                 "mmts_rail",
                 f"MMTS Suburban Train ({mm_a[0].code} → {mm_b[0].code})",
@@ -581,13 +645,14 @@ def add_multimodal_options(
                 f"SCR MMTS Local ({mm_a[0].code} → {mm_b[0].code})",
                 mm_km,
                 round(max(10.0, mm_km * 1.75), 1),
-                14.0,
+                mm_wait,
                 10.0,
                 (5.0, 20.0),
                 req,
                 base_dt,
                 legs_map,
-                "Lowest-cost suburban rail via SCR MMTS + feeder ride.",
+                mm_note,
+                weather=weather,
             )
             opts.append(opt)
             extra_stops.extend(st)
@@ -612,8 +677,20 @@ def add_multimodal_options(
             side="dest",
         )
         if r_a and r_b and r_a[0].id != r_b[0].id:
+            first_mile_min = max(
+                15.0,
+                round(dist_km(origin_node.lat, origin_node.lon, r_a[0].lat, r_a[0].lon) * 2.2, 1),
+            )
+            station_arr_dt = base_dt + timedelta(minutes=first_mile_min)
             real_trains = find_real_trains_between(
-                r_a[0].lat, r_a[0].lon, r_b[0].lat, r_b[0].lon, r_a[0].code, r_b[0].code, limit=4
+                r_a[0].lat,
+                r_a[0].lon,
+                r_b[0].lat,
+                r_b[0].lon,
+                r_a[0].code,
+                r_b[0].code,
+                limit=4,
+                depart_dt=station_arr_dt,
             )
             train_entries = real_trains[:3] if real_trains else [None]
             for t_idx, mt in enumerate(train_entries):
@@ -626,6 +703,7 @@ def add_multimodal_options(
                     continue
                 low_r, high_r = _estimate_train_fare_band(rail_km, mt.train_type if mt else "")
                 t_dur = mt.duration_min if mt else round(max(45.0, (rail_km / 62.0) * 60.0), 1)
+                t_wait = _rail_wait_min(mt.departure if mt else None, station_arr_dt, 35.0)
                 t_label = (
                     f"{mt.name} #{mt.number} ({r_a[0].code} → {r_b[0].code})"
                     if mt
@@ -655,7 +733,7 @@ def add_multimodal_options(
                     t_label,
                     rail_km,
                     t_dur,
-                    35.0,
+                    t_wait,
                     float(round((low_r + high_r) / 2.0)),
                     (low_r, high_r),
                     req,
@@ -744,7 +822,7 @@ def add_multimodal_options(
                             rail_km0,
                             r_dur0,
                             0.0,
-                            25.0,
+                            _rail_wait_min(mt0.departure if mt0 else None, station_arr_dt, 25.0),
                             10,
                             float(round((low_r0 + high_r0) / 2.0)),
                             (low_r0, high_r0),
@@ -802,7 +880,13 @@ def add_multimodal_options(
                 if r_gw.id == r_a[0].id or d_gw < 15.0:
                     continue
                 mt_gw_list = find_real_trains_between(
-                    r_a[0].lat, r_a[0].lon, r_gw.lat, r_gw.lon, r_a[0].code, r_gw.code
+                    r_a[0].lat,
+                    r_a[0].lon,
+                    r_gw.lat,
+                    r_gw.lon,
+                    r_a[0].code,
+                    r_gw.code,
+                    depart_dt=station_arr_dt,
                 )
                 mt_gw = mt_gw_list[0] if mt_gw_list else None
                 gw_km = (
@@ -873,8 +957,12 @@ def add_multimodal_options(
             if air_km >= 180.0:
                 added_air_pair = (a_a[0].id, a_b[0].id)
                 f_list = flights_map.get((a_a[0].code, a_b[0].code), [])
-                flight_entries = f_list[:3] if f_list else [None]
-                for f_idx, live_f in enumerate(flight_entries):
+                ranked_flights: list[tuple[LiveFlightOffer | None, float]] = (
+                    [(o, w) for o, w in _rank_flights_for_time(f_list, base_dt)[:3]]
+                    if f_list
+                    else [(None, 90.0)]
+                )
+                for f_idx, (live_f, f_wait) in enumerate(ranked_flights):
                     if live_f is not None:
                         f_dur = live_f.duration_min
                         if live_f.price_inr > 0:
@@ -927,7 +1015,7 @@ def add_multimodal_options(
                         f_lbl,
                         air_km,
                         f_dur,
-                        90.0,
+                        f_wait,
                         f_fare,
                         f_band,
                         req,

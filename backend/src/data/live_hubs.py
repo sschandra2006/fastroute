@@ -11,6 +11,7 @@ import os
 import re
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 import httpx
@@ -352,6 +353,31 @@ def get_major_gateway_airport_ids() -> frozenset[str]:
     return _DYNAMIC_MAJOR_AIR_IDS
 
 
+def minutes_until_departure(
+    hhmm_str: str,
+    station_arrive_dt: datetime,
+    min_buffer_min: float = 20.0,
+) -> float | None:
+    """Return minutes until next daily scheduled departure after arriving at station."""
+    cleaned = hhmm_str.strip()
+    if not cleaned or ":" not in cleaned:
+        return None
+    parts = cleaned.split(":")
+    try:
+        dep_h = int(parts[0])
+        dep_m = int(parts[1])
+    except ValueError:
+        return None
+    if not (0 <= dep_h <= 23 and 0 <= dep_m <= 59):
+        return None
+    dep_total = dep_h * 60 + dep_m
+    arr_total = station_arrive_dt.hour * 60 + station_arrive_dt.minute
+    wait = (dep_total - arr_total) % 1440
+    if wait < min_buffer_min:
+        wait += 1440
+    return float(wait)
+
+
 def find_real_trains_between(
     a_lat: float,
     a_lon: float,
@@ -360,6 +386,7 @@ def find_real_trains_between(
     a_code: str | None = None,
     b_code: str | None = None,
     limit: int = 4,
+    depart_dt: datetime | None = None,
 ) -> list[MatchedTrain]:
     """Find real scheduled Indian Railways trains from DataMeet whose track connects A -> B."""
     if not _LOADED and _TRAINS_INDEX_PATH.exists():
@@ -382,16 +409,22 @@ def find_real_trains_between(
             pts = [(float(p[0]), float(p[1])) for p in pts_raw]
             dur = float(row["dur"])  # type: ignore[arg-type]
             km_v = float(row["km"])  # type: ignore[arg-type]
+            dep_str = str(row["dep"])
+            wait_pen = 0.0
+            if depart_dt is not None:
+                w = minutes_until_departure(dep_str, depart_dt)
+                if w is not None:
+                    wait_pen = w * 0.65
             direct_hits.append(
                 (
-                    dur,
+                    dur + wait_pen,
                     MatchedTrain(
                         number=str(row["n"]),
                         name=str(row["nm"]),
                         train_type=str(row["tp"]),
                         from_code=fc,
                         to_code=tc,
-                        departure=str(row["dep"]),
+                        departure=dep_str,
                         arrival=str(row["arr"]),
                         duration_min=dur,
                         distance_km=km_v if km_v > 0 else round(direct * 1.15, 1),
@@ -401,7 +434,7 @@ def find_real_trains_between(
             )
             continue
 
-        if len(direct_hits) >= limit:
+        if len(direct_hits) >= max(limit, 8):
             continue
 
         bb = row["bb"]
@@ -447,10 +480,17 @@ def find_real_trains_between(
                 full_dur = float(row["dur"]) or max(45.0, (full_km / 60.0) * 60.0)  # type: ignore[arg-type]
                 est_km = round(max(direct * 1.02, full_km * seg_ratio), 1)
                 est_dur = round(max(45.0, full_dur * seg_ratio), 1)
+                dep_str = str(row["dep"])
+                wait_pen = 0.0
+                if depart_dt is not None:
+                    w = minutes_until_departure(dep_str, depart_dt)
+                    if w is not None:
+                        wait_pen = w * 0.65
                 score = (
                     best_d_a
                     + best_d_b
                     + est_km * 0.08
+                    + wait_pen
                     + (0.0 if row["tp"] in {"SF", "Exp"} else 30.0)
                 )
                 corridor_hits.append(
@@ -462,7 +502,7 @@ def find_real_trains_between(
                             train_type=str(row["tp"]),
                             from_code=fc,
                             to_code=tc,
-                            departure=str(row["dep"]),
+                            departure=dep_str,
                             arrival=str(row["arr"]),
                             duration_min=est_dur,
                             distance_km=est_km,

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -13,11 +13,25 @@ from dotenv import dotenv_values
 from fastapi.testclient import TestClient
 
 from config import Settings
-from data.aws_location import _extract_toll_inr, fetch_aws_routes, search_aws_places
+from data.aws_location import (
+    _effective_aws_departure_iso,
+    _extract_toll_inr,
+    fetch_aws_routes,
+    search_aws_places,
+)
 from data.google_maps import LiveRoadRoute
 from data.gtfs_loader import load_corridor_graph
-from data.live_flights import _parse_aviationstack_payload, _parse_google_flights_payload
-from data.live_hubs import merge_hub_sets, static_bus_fallback, static_metro_fallback
+from data.live_flights import (
+    LiveFlightOffer,
+    _parse_aviationstack_payload,
+    _parse_google_flights_payload,
+)
+from data.live_hubs import (
+    merge_hub_sets,
+    minutes_until_departure,
+    static_bus_fallback,
+    static_metro_fallback,
+)
 from data.multimodal_hubs import (
     BUS_HUBS,
     METRO_HUBS,
@@ -34,6 +48,8 @@ from engine.multimodal import (
     _estimate_train_fare_band,
     _feeder_leg,
     _metro_corridor_polyline,
+    _rank_flights_for_time,
+    _urban_rail_wait_min,
     add_multimodal_options,
     estimate_bus_fare,
     hop_duration_range,
@@ -823,3 +839,31 @@ def test_prune_pareto_routes_caps_and_keeps_core_winners() -> None:
     pruned = _prune_pareto_routes(opts, max_routes=16)
     assert len(pruned) <= 16
     assert any(r.id == "bus_0" for r in pruned)
+
+
+def test_departure_time_aware_rail_metro_flight_and_aws_helpers() -> None:
+    arr_morning = datetime(2026, 12, 21, 8, 0, tzinfo=_IST)
+    assert minutes_until_departure("09:15", arr_morning, min_buffer_min=20.0) == 75.0
+    # Missed 08:10 with 20m buffer wraps cleanly to next day's departure
+    assert minutes_until_departure("08:10", arr_morning, min_buffer_min=20.0) == 1450.0
+
+    day_wait, day_closed = _urban_rail_wait_min(datetime(2026, 12, 21, 14, 0, tzinfo=_IST), 6.0)
+    night_wait, night_closed = _urban_rail_wait_min(
+        datetime(2026, 12, 21, 1, 30, tzinfo=_IST), 6.0
+    )
+    assert not day_closed and day_wait == 6.0
+    assert night_closed and night_wait == 240.0
+
+    f_early = LiveFlightOffer(
+        "6E", "6E 101", "HYD", "DEL", "2026-12-21T07:00", "", 125.0, 0, 5200.0
+    )
+    f_viable = LiveFlightOffer(
+        "6E", "6E 202", "HYD", "DEL", "2026-12-21T16:30", "", 130.0, 0, 5400.0
+    )
+    ranked = _rank_flights_for_time([f_early, f_viable], datetime(2026, 12, 21, 13, 0, tzinfo=_IST))
+    assert ranked[0][0].flight_code == "6E 202"
+
+    future_dt = datetime.now(_IST) + timedelta(hours=6)
+    assert _effective_aws_departure_iso(future_dt) == future_dt.isoformat()
+    past_dt = datetime.now(_IST) - timedelta(hours=2)
+    assert _effective_aws_departure_iso(past_dt) > past_dt.isoformat()

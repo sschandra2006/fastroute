@@ -38,6 +38,7 @@ from data.traffic import (
 from data.weather import fetch_corridor_weather
 from engine.ridecheap import estimate_ridecheap_quotes, group_ridecheap_by_category
 from engine.router import (
+    _parse_departure_dt,
     collect_custom_hub_pairs,
     haversine_km,
     optimize_corridor,
@@ -273,14 +274,15 @@ async def _evaluate_corridor(req: OptimizeRequest, persist: bool) -> OptimizeRes
                 status_code=400, detail="Origin and destination must be different places."
             )
         await ensure_open_datasets_loaded(settings=cfg)
+        depart_dt = _parse_departure_dt(req.departure_time)
         (
             live_routes,
             transit_routes,
             (o_bus, o_met),
             (d_bus, d_met),
         ) = await asyncio.gather(
-            fetch_live_pair_routes(origin_node, dest_node, cfg),
-            fetch_live_transit_routes(origin_node, dest_node, cfg),
+            fetch_live_pair_routes(origin_node, dest_node, cfg, depart_dt=depart_dt),
+            fetch_live_transit_routes(origin_node, dest_node, cfg, depart_dt=depart_dt),
             fetch_overpass_bus_and_metro(origin_node.lat, origin_node.lon, cfg),
             fetch_overpass_bus_and_metro(dest_node.lat, dest_node.lon, cfg),
         )
@@ -323,7 +325,7 @@ async def _evaluate_corridor(req: OptimizeRequest, persist: bool) -> OptimizeRes
             )
             if a_o and a_d and a_o[0].id != a_d[0].id:
                 flight_tasks[(a_o[0].code, a_d[0].code)] = fetch_live_flight_offers(
-                    a_o[0].code, a_d[0].code, cfg
+                    a_o[0].code, a_d[0].code, cfg, depart_dt=depart_dt
                 )
             maj_h = tuple(h for h in a_hubs if h.id in major_air_ids)
             g_o = best_enroute_hub(
@@ -351,7 +353,7 @@ async def _evaluate_corridor(req: OptimizeRequest, persist: bool) -> OptimizeRes
                 and (g_o[0].code, g_d[0].code) not in flight_tasks
             ):
                 flight_tasks[(g_o[0].code, g_d[0].code)] = fetch_live_flight_offers(
-                    g_o[0].code, g_d[0].code, cfg
+                    g_o[0].code, g_d[0].code, cfg, depart_dt=depart_dt
                 )
 
         flight_keys = list(flight_tasks.keys())

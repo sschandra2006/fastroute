@@ -184,6 +184,13 @@ def _parse_aws_routes(
     return out
 
 
+def _effective_aws_departure_iso(depart_dt: datetime | None) -> str:
+    now = datetime.now(_IST)
+    if depart_dt is not None and depart_dt > now:
+        return depart_dt.isoformat()
+    return now.isoformat()
+
+
 def _calc_routes_sync(
     origin_lat: float,
     origin_lon: float,
@@ -192,14 +199,16 @@ def _calc_routes_sync(
     alternatives: bool,
     settings: Settings,
     travel_mode: Literal["Car", "Scooter", "Pedestrian"] = "Car",
+    depart_dt: datetime | None = None,
 ) -> list[LiveRoadRoute]:
+    dep_iso = _effective_aws_departure_iso(depart_dt)
     try:
         client = _get_loc_client("geo-routes", settings.aws_region)
         calc_kwargs: dict[str, object] = {
             "Origin": [origin_lon, origin_lat],
             "Destination": [dest_lon, dest_lat],
             "TravelMode": travel_mode,
-            "DepartureTime": datetime.now(_IST).isoformat(),
+            "DepartureTime": dep_iso,
             "Tolls": {"Currency": "INR"},
             "LegGeometryFormat": "Simple",
             "MaxAlternatives": 2 if alternatives else 0,
@@ -238,7 +247,7 @@ def _calc_routes_sync(
                     Origin=[origin_lon, origin_lat],
                     Destination=[dest_lon, dest_lat],
                     TravelMode=travel_mode,
-                    DepartureTime=datetime.now(_IST).isoformat(),
+                    DepartureTime=dep_iso,
                     Tolls={"Currency": "INR"},
                     LegGeometryFormat="Simple",
                     MaxAlternatives=0,
@@ -262,6 +271,7 @@ async def fetch_aws_routes(
     settings: Settings,
     alternatives: bool = False,
     travel_mode: Literal["Car", "Scooter", "Pedestrian"] = "Car",
+    depart_dt: datetime | None = None,
 ) -> list[LiveRoadRoute]:
     """Calculate live road paths via Amazon Location geo-routes CalculateRoutes."""
     if not settings.aws_use_location:
@@ -275,4 +285,5 @@ async def fetch_aws_routes(
         alternatives,
         settings,
         travel_mode,
+        depart_dt,
     )

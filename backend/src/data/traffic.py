@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from datetime import datetime
 from typing import Any
 
 import httpx
@@ -363,6 +364,7 @@ async def fetch_live_pair_routes(
     origin: StopNode,
     dest: StopNode,
     settings: Settings,
+    depart_dt: datetime | None = None,
 ) -> list[LiveRoadRoute]:
     """Fetch real-time road route alternatives between any two arbitrary coordinates."""
     async with httpx.AsyncClient(timeout=settings.http_timeout_seconds) as client:
@@ -376,6 +378,7 @@ async def fetch_live_pair_routes(
                     dest.lon,
                     settings.google_maps_api_key,
                     alternatives=True,
+                    depart_dt=depart_dt,
                 )
                 if google_routes:
                     return google_routes
@@ -387,6 +390,7 @@ async def fetch_live_pair_routes(
                     dest.lon,
                     settings,
                     alternatives=True,
+                    depart_dt=depart_dt,
                 )
                 if aws_routes:
                     if (
@@ -402,6 +406,7 @@ async def fetch_live_pair_routes(
                             dest.lon,
                             settings.google_maps_api_key,
                             alternatives=False,
+                            depart_dt=depart_dt,
                         )
                         if g_toll_chk and g_toll_chk[0].toll_inr > 0:
                             from dataclasses import replace
@@ -599,6 +604,7 @@ async def fetch_live_transit_routes(
     origin: StopNode,
     dest: StopNode,
     settings: Settings,
+    depart_dt: datetime | None = None,
 ) -> list[LiveRoadRoute]:
     """Fetch live transit routes from Google Routes API when GOOGLE_MAPS_API_KEY is set."""
     if not settings.google_maps_api_key:
@@ -613,4 +619,5 @@ async def fetch_live_transit_routes(
             settings.google_maps_api_key,
             alternatives=True,
             travel_mode="TRANSIT",
+            depart_dt=depart_dt,
         )

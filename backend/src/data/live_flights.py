@@ -148,11 +148,21 @@ async def fetch_live_flight_offers(
     origin_iata: str,
     dest_iata: str,
     settings: Settings,
+    depart_dt: datetime | None = None,
 ) -> list[LiveFlightOffer]:
     """Fetch live commercial flights & INR prices via SerpApi, SearchApi, or Aviationstack."""
     if not (settings.serpapi_key or settings.searchapi_key or settings.aviationstack_key):
         return []
-    dep_date = (datetime.now(_IST) + timedelta(days=1)).strftime("%Y-%m-%d")
+    now_ist = datetime.now(_IST)
+    if depart_dt is not None:
+        target = depart_dt.astimezone(_IST) if depart_dt.tzinfo else depart_dt.replace(tzinfo=_IST)
+        dep_date = (
+            target.strftime("%Y-%m-%d")
+            if target.date() >= now_ist.date()
+            else now_ist.strftime("%Y-%m-%d")
+        )
+    else:
+        dep_date = (now_ist + timedelta(days=1)).strftime("%Y-%m-%d")
     cache_key = (origin_iata, dest_iata, dep_date)
     now = time.time()
     cached = _OFFER_CACHE.get(cache_key)
