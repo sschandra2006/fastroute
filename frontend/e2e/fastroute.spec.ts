@@ -311,10 +311,16 @@ test.describe("Fast Route End-to-End Suite", () => {
     await expect(dialog).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Pause Navigation" })).toBeVisible();
 
+    // Verify no horizontal overflow and drop-fare pill stays cleanly inside mobile viewport
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth > window.innerWidth,
     );
     expect(overflow).toBe(false);
+    const pillBox = await page.locator("footer button span").first().boundingBox();
+    if (pillBox) {
+      expect(pillBox.x).toBeGreaterThanOrEqual(0);
+      expect(pillBox.x + pillBox.width).toBeLessThanOrEqual(390);
+    }
     await context.close();
   });
 
@@ -386,8 +392,13 @@ test.describe("Fast Route End-to-End Suite", () => {
 
     await expect(page.getByText("First vehicle from your location")).toBeVisible();
     const filterGroup = page.getByRole("group", { name: "Filter routes by first vehicle" });
-    for (const label of ["All", "Bus", "Train", "Metro", "MMTS", "Flight", "Ship", "Bike", "Auto", "Cab / Car", "Walk"]) {
-      await expect(filterGroup.getByRole("button", { name: label, exact: true })).toBeAttached();
+    // Only modes with matching routes should be shown (reducing clutter)
+    for (const label of ["All", "Bus", "Bike", "Cab / Car"]) {
+      await expect(filterGroup.getByRole("button", { name: label, exact: true })).toBeVisible();
+    }
+    // Zero-count modes from Mumbai center (2.01 km from CSTM) must be hidden
+    for (const label of ["Train", "Metro", "MMTS", "Auto", "Walk"]) {
+      await expect(filterGroup.getByRole("button", { name: label, exact: true })).toHaveCount(0);
     }
 
     // Verify top-two ordering: card 0 is Quickest, card 1 is Cheapest when distinct
@@ -397,11 +408,9 @@ test.describe("Fast Route End-to-End Suite", () => {
       await expect(cards.nth(1)).toContainText("Cheapest");
     }
 
-    // First vehicle from Mumbai center (2.01 km from CSTM) is Bike, not Train
+    // First vehicle from Mumbai center (2.01 km from CSTM) is Bike
     await filterGroup.getByRole("button", { name: "Bike", exact: true }).click();
     await expect(page.getByRole("button", { name: /Express Train/ }).first()).toBeVisible();
-    await filterGroup.getByRole("button", { name: "Train", exact: true }).click();
-    await expect(page.getByText("No routes start with Train from this location.")).toBeVisible();
     await filterGroup.getByRole("button", { name: "All", exact: true }).click();
 
     await expect(page.getByRole("button", { name: "Pin From" })).toBeVisible();

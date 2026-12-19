@@ -121,6 +121,28 @@ function matchesModeFilter(route: RouteOption, filter: ModeFilter): boolean {
   return getFirstVehicleFilter(route) === filter;
 }
 
+/** Return only filter chips that have matching routes (always starting with "all"). */
+export function getAvailableVehicleFilters(
+  routes: RouteOption[],
+): { id: ModeFilter; label: string; count: number }[] {
+  const counts = new Map<ModeFilter, number>();
+  for (const r of routes) {
+    const f = getFirstVehicleFilter(r);
+    counts.set(f, (counts.get(f) ?? 0) + 1);
+  }
+  const available: { id: ModeFilter; label: string; count: number }[] = [
+    { id: "all", label: "All", count: routes.length },
+  ];
+  for (const chip of VEHICLE_FILTERS) {
+    if (chip.id === "all") continue;
+    const count = counts.get(chip.id) ?? 0;
+    if (count > 0) {
+      available.push({ id: chip.id, label: chip.label, count });
+    }
+  }
+  return available;
+}
+
 export function RouteCards({
   routes,
   selectedRouteId,
@@ -132,32 +154,28 @@ export function RouteCards({
     setModeFilter("all");
   }, [routes]);
 
+  const availableChips = getAvailableVehicleFilters(routes);
+  const activeFilter: ModeFilter =
+    modeFilter === "all" || availableChips.some((c) => c.id === modeFilter)
+      ? modeFilter
+      : "all";
+
   const { ordered: allOrdered, quickestRoute, cheapestRoute } = orderRoutesTopTwo(routes);
-  const filteredRoutes = allOrdered.filter((r) => matchesModeFilter(r, modeFilter));
+  const filteredRoutes = allOrdered.filter((r) => matchesModeFilter(r, activeFilter));
   const {
     ordered: visibleRoutes,
     quickestRoute: visibleQuickest,
     cheapestRoute: visibleCheapest,
   } = orderRoutesTopTwo(filteredRoutes);
 
-  const counts = new Map<ModeFilter, number>();
-  counts.set("all", routes.length);
-  for (const r of routes) {
-    const f = getFirstVehicleFilter(r);
-    counts.set(f, (counts.get(f) ?? 0) + 1);
-  }
-
-  const activeFilterLabel =
-    VEHICLE_FILTERS.find((c) => c.id === modeFilter)?.label ?? "All";
-
   return (
     <div>
       {quickestRoute && cheapestRoute && routes.length > 1 && (
-        <div className="flex items-center justify-between gap-2 border-b border-slate-100 bg-green-50/70 px-3.5 py-2 text-[11px]">
+        <div className="flex items-center justify-between gap-2 border-b border-slate-100 bg-green-50/70 px-3 py-1.5 text-[11px] sm:px-3.5 sm:py-2">
           <button
             type="button"
             onClick={() => onInspectRoute(quickestRoute.id)}
-            className="truncate text-left font-medium text-green-800 hover:underline"
+            className="min-w-0 truncate text-left font-medium text-green-800 hover:underline"
           >
             <span className="font-bold">Fastest:</span>{" "}
             {formatDurationRange(quickestRoute.duration_range_min)}
@@ -172,19 +190,18 @@ export function RouteCards({
           </button>
         </div>
       )}
-      {routes.length > 0 && (
-        <div className="border-b border-slate-100 px-3 py-1.5">
+      {routes.length > 0 && availableChips.length > 1 && (
+        <div className="border-b border-slate-100 px-3 py-1.5 sm:px-3.5">
           <div className="mb-1 text-[10px] font-medium text-slate-400">
             First vehicle from your location
           </div>
           <div
             role="group"
             aria-label="Filter routes by first vehicle"
-            className="flex items-center gap-1.5 overflow-x-auto pb-0.5"
+            className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5"
           >
-            {VEHICLE_FILTERS.map((chip) => {
-              const active = modeFilter === chip.id;
-              const count = counts.get(chip.id) ?? 0;
+            {availableChips.map((chip) => {
+              const active = activeFilter === chip.id;
               return (
                 <button
                   key={chip.id}
@@ -194,9 +211,7 @@ export function RouteCards({
                   className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
                     active
                       ? "bg-green-600 text-white"
-                      : count > 0
-                        ? "bg-slate-100 text-slate-700 hover:bg-slate-200/70"
-                        : "bg-slate-50 text-slate-400 hover:bg-slate-100"
+                      : "bg-slate-100 text-slate-700 hover:bg-slate-200/70"
                   }`}
                 >
                   {chip.label}
@@ -206,24 +221,18 @@ export function RouteCards({
           </div>
         </div>
       )}
-      <div className="divide-y divide-slate-100 px-3 py-2">
-        {visibleRoutes.length === 0 && modeFilter !== "all" && (
-          <div className="rounded-xl border border-slate-100 bg-slate-50 px-3.5 py-4 text-center text-xs text-slate-500">
-            No routes start with <span className="font-semibold text-slate-700">{activeFilterLabel}</span>{" "}
-            from this location.
-          </div>
-        )}
+      <div className="divide-y divide-slate-100 px-2.5 py-1 sm:px-3 sm:py-2">
         {visibleRoutes.map((route) => {
           const isSelected = route.id === selectedRouteId;
           const finalArriveWindow = route.hops[route.hops.length - 1]?.arrive_window;
           const maxHopDelay = Math.max(0, ...route.hops.map((h) => h.traffic_delay_min));
           const { base: titleBase, badgeNum } = splitServiceNumber(route.name);
           const isTopQuickest =
-            modeFilter === "all"
+            activeFilter === "all"
               ? route.id === quickestRoute?.id
               : route.id === visibleQuickest?.id;
           const isTopCheapest =
-            modeFilter === "all"
+            activeFilter === "all"
               ? route.id === cheapestRoute?.id
               : route.id === visibleCheapest?.id;
 
@@ -233,20 +242,20 @@ export function RouteCards({
               type="button"
               aria-pressed={isSelected}
               onClick={() => onInspectRoute(route.id)}
-              className={`my-1.5 flex w-full items-center justify-between gap-3 rounded-2xl px-3.5 py-3 text-left transition ${
+              className={`my-1 flex w-full items-center justify-between gap-2.5 rounded-xl px-2.5 py-2.5 text-left transition sm:my-1.5 sm:gap-3 sm:rounded-2xl sm:px-3.5 sm:py-3 ${
                 isSelected
                   ? "border-[1.5px] border-green-600 bg-white shadow-xs"
                   : "border border-transparent bg-white hover:bg-slate-50/70"
               }`}
             >
-              <div className="flex min-w-0 items-center gap-3">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-100">
+              <div className="flex min-w-0 flex-1 items-center gap-2.5 sm:gap-3">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-100 sm:h-10 sm:w-10">
                   <VehicleIcon route={route} />
                 </div>
 
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="truncate text-sm font-semibold text-slate-900">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-1 sm:gap-1.5">
+                    <span className="truncate text-[13px] font-semibold text-slate-900 sm:text-sm">
                       {titleBase}
                     </span>
                     {badgeNum && (
@@ -266,47 +275,49 @@ export function RouteCards({
                     )}
                   </div>
 
-                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
-                  <span>{formatDurationRange(route.duration_range_min)}</span>
-                  {maxHopDelay >= 5 && (
-                    <>
-                      <span>·</span>
-                      <span
-                        className={
-                          maxHopDelay >= 15
-                            ? "font-medium text-red-600"
-                            : "font-medium text-amber-600"
-                        }
-                      >
-                        +{Math.round(maxHopDelay)}m traffic
-                      </span>
-                    </>
+                  <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[11px] text-slate-500 sm:gap-1.5 sm:text-xs">
+                    <span>{formatDurationRange(route.duration_range_min)}</span>
+                    {maxHopDelay >= 5 && (
+                      <>
+                        <span>·</span>
+                        <span
+                          className={
+                            maxHopDelay >= 15
+                              ? "font-medium text-red-600"
+                              : "font-medium text-amber-600"
+                          }
+                        >
+                          +{Math.round(maxHopDelay)}m traffic
+                        </span>
+                      </>
+                    )}
+                  </div>
+
+                  {finalArriveWindow && (
+                    <div className="mt-0.5 truncate text-[10px] text-slate-400 sm:text-[11px]">
+                      Drop {finalArriveWindow} ·{" "}
+                      {route.stops
+                        .map((sid, idx) => `${String.fromCharCode(65 + idx)}:${sid}`)
+                        .join(" → ")}
+                    </div>
                   )}
                 </div>
+              </div>
 
-                {finalArriveWindow && (
-                  <div className="mt-0.5 truncate text-[11px] text-slate-400">
-                    Drop {finalArriveWindow} ·{" "}
-                    {route.stops
-                      .map((sid, idx) => `${String.fromCharCode(65 + idx)}:${sid}`)
-                      .join(" → ")}
+              <div className="flex shrink-0 items-center gap-1 sm:gap-2">
+                <div className="text-right">
+                  <div className="text-[13px] font-bold text-slate-900 sm:text-base">
+                    {formatCostRange(route.cost.cost_range_inr)}
                   </div>
-                )}
-              </div>
-            </div>
-
-            <div className="flex shrink-0 items-center gap-2">
-              <div className="text-right">
-                <div className="text-sm font-bold text-slate-900 sm:text-base">
-                  {formatCostRange(route.cost.cost_range_inr)}
+                  <div className="max-w-[78px] truncate text-[10px] text-slate-400 sm:max-w-[110px] sm:text-[11px]">
+                    {route.cost.formula}
+                  </div>
                 </div>
-                <div className="text-[11px] text-slate-400">{route.cost.formula}</div>
+                <ChevronRight className="h-3.5 w-3.5 text-slate-400 sm:h-4 sm:w-4" />
               </div>
-              <ChevronRight className="h-4 w-4 text-slate-400" />
-            </div>
-          </button>
-        );
-      })}
+            </button>
+          );
+        })}
       </div>
     </div>
   );

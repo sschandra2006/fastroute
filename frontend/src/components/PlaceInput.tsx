@@ -85,7 +85,7 @@ export function PlaceInput({
   return (
     <div
       ref={wrapRef}
-      className="relative flex items-center px-3 py-1.5"
+      className="relative flex items-center px-2.5 py-1.5 sm:px-3"
       onBlur={(e) => {
         if (!wrapRef.current?.contains(e.relatedTarget as Node | null)) {
           setOpen(false);
@@ -93,7 +93,7 @@ export function PlaceInput({
         }
       }}
     >
-      <label htmlFor={id} className="w-11 shrink-0 text-[11px] font-medium text-slate-600">
+      <label htmlFor={id} className="w-9 shrink-0 text-[10px] font-medium text-slate-600 sm:w-11 sm:text-[11px]">
         {label}
       </label>
       <input
@@ -128,7 +128,7 @@ export function PlaceInput({
             selectPlace(results[activeIndex >= 0 ? activeIndex : 0]);
           }
         }}
-        className="w-full bg-transparent text-xs font-semibold text-slate-900 placeholder:font-normal placeholder:text-slate-500 focus:outline-none sm:text-sm"
+        className="min-w-0 w-full bg-transparent text-xs font-semibold text-slate-900 placeholder:font-normal placeholder:text-slate-500 focus:outline-none sm:text-sm"
       />
 
       {open && (

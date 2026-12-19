@@ -218,7 +218,7 @@ export function App() {
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-white text-slate-900 lg:flex-row">
       {/* Map Region */}
-      <div className="relative h-[40vh] w-full shrink-0 lg:order-2 lg:h-full lg:flex-1">
+      <div className="relative h-[36vh] min-h-[210px] max-h-[320px] w-full shrink-0 lg:order-2 lg:h-full lg:max-h-none lg:flex-1">
         {data ? (
           <Suspense
             fallback={
@@ -252,14 +252,14 @@ export function App() {
       </div>
 
       {/* Main Sheet */}
-      <aside className="relative z-10 -mt-4 flex flex-1 flex-col overflow-hidden rounded-t-3xl border-t border-slate-200 bg-white shadow-lg lg:order-1 lg:mt-0 lg:w-[440px] lg:flex-none lg:rounded-none lg:border-t-0 lg:border-r lg:shadow-none">
-        <div className="flex justify-center pt-2 lg:hidden">
-          <span className="h-1 w-10 rounded-full bg-slate-300" />
+      <aside className="relative z-10 -mt-3 flex flex-1 flex-col overflow-hidden rounded-t-3xl border-t border-slate-200 bg-white shadow-lg lg:order-1 lg:mt-0 lg:w-[440px] lg:flex-none lg:rounded-none lg:border-t-0 lg:border-r lg:shadow-none">
+        <div className="flex justify-center pt-1.5 lg:hidden">
+          <span className="h-1 w-9 rounded-full bg-slate-300" />
         </div>
 
         {/* Compact Single-Line Typographic Header (No icon/logo) */}
-        <header className="flex items-center justify-between border-b border-slate-100 px-4 py-2">
-          <h1 className="flex items-baseline gap-1 text-lg font-extrabold tracking-tight leading-none">
+        <header className="flex items-center justify-between border-b border-slate-100 px-3 py-1.5 sm:px-4 sm:py-2">
+          <h1 className="flex items-baseline gap-1 text-base font-extrabold tracking-tight leading-none sm:text-lg">
             <span className="text-green-600">Fast</span>
             <span className="text-slate-950">Route</span>
           </h1>
@@ -269,13 +269,13 @@ export function App() {
               type="button"
               onClick={() => setShowDepartPicker((v) => !v)}
               aria-label="Choose departure time"
-              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-semibold transition ${
+              className={`inline-flex items-center gap-1 rounded-full border px-2 py-1 text-[11px] font-semibold transition sm:px-2.5 sm:text-xs ${
                 departureTime
                   ? "border-green-600 bg-green-50 text-green-800"
                   : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
               }`}
             >
-              <Clock className="h-3.5 w-3.5 text-green-600" />
+              <Clock className="h-3 w-3 text-green-600 sm:h-3.5 sm:w-3.5" />
               {formatChipTime(departureTime)}
             </button>
 
@@ -283,24 +283,24 @@ export function App() {
               type="button"
               onClick={handleUseMyLocation}
               disabled={locating}
-              className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+              className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60 sm:px-2.5 sm:text-xs"
             >
-              <LocateFixed className="h-3.5 w-3.5 text-green-600" />
+              <LocateFixed className="h-3 w-3 text-green-600 sm:h-3.5 sm:w-3.5" />
               {locating ? "Locating…" : "Near Me"}
             </button>
           </div>
         </header>
 
         {/* Free-Text Place Search From & To */}
-        <section className="border-b border-slate-100 px-4 py-3">
-          <div className="flex items-center gap-2.5">
+        <section className="border-b border-slate-100 px-3 py-2 sm:px-4 sm:py-3">
+          <div className="flex items-center gap-2 sm:gap-2.5">
             <div className="flex flex-col items-center">
-              <span className="h-2.5 w-2.5 rounded-full bg-green-600" />
-              <span className="my-1 h-6 w-px bg-slate-300" />
-              <span className="h-2.5 w-2.5 rounded-full bg-red-600" />
+              <span className="h-2 w-2 rounded-full bg-green-600 sm:h-2.5 sm:w-2.5" />
+              <span className="my-0.5 h-5 w-px bg-slate-300 sm:my-1 sm:h-6" />
+              <span className="h-2 w-2 rounded-full bg-red-600 sm:h-2.5 sm:w-2.5" />
             </div>
 
-            <div className="flex-1 divide-y divide-slate-100 rounded-xl border border-slate-200 bg-slate-50/50">
+            <div className="min-w-0 flex-1 divide-y divide-slate-100 rounded-xl border border-slate-200 bg-slate-50/50">
               <PlaceInput
                 id="from-input"
                 label="From"
@@ -323,9 +323,9 @@ export function App() {
               type="button"
               onClick={swapStops}
               aria-label="Swap From and To"
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 sm:h-9 sm:w-9"
             >
-              <ArrowUpDown className="h-4 w-4" />
+              <ArrowUpDown className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
             </button>
           </div>
 
@@ -333,7 +333,7 @@ export function App() {
             <div
               role="status"
               aria-live="polite"
-              className="mt-1.5 text-[11px] font-medium text-green-700"
+              className="mt-1 truncate text-[10px] font-medium text-green-700 sm:mt-1.5 sm:text-[11px]"
             >
               {gpsStatus}
             </div>
@@ -382,18 +382,18 @@ export function App() {
 
         {/* Sticky Bottom Bar */}
         {selectedRoute && data && (
-          <footer className="border-t border-slate-200 bg-white px-4 py-3">
-            <div className="flex items-center gap-2.5">
+          <footer className="border-t border-slate-200 bg-white px-3 pt-3.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] sm:px-4 sm:py-3">
+            <div className="flex items-center gap-2 sm:gap-2.5">
               <button
                 type="button"
                 onClick={() => {
                   setDrawerRouteId(selectedRoute.id);
                   setRideCheapOpen(true);
                 }}
-                className="relative flex-1 rounded-xl border border-green-600 bg-white py-2.5 text-xs font-bold text-green-700 hover:bg-green-50"
+                className="relative flex-1 rounded-xl border border-green-600 bg-white py-2 text-xs font-bold text-green-700 hover:bg-green-50 sm:py-2.5"
               >
                 {activeDropGroup && (
-                  <span className="absolute -top-2.5 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-green-600 px-2 py-0.5 text-[10px] font-semibold text-white">
+                  <span className="absolute -top-2.5 left-0 max-w-[calc(100vw-1.5rem)] truncate rounded-full bg-green-600 px-2 py-0.5 text-[9.5px] font-semibold text-white sm:text-[10px] lg:max-w-[400px]">
                     {activeDropHubLabel && activeDropHubLabel !== data.origin.name.split(" (")[0]
                       ? `Drop (${activeDropHubLabel}) ${formatCostRange(activeDropGroup.fare_range_inr)}`
                       : `Drop ${formatCostRange(activeDropGroup.fare_range_inr)}`}
@@ -405,7 +405,7 @@ export function App() {
               <button
                 type="button"
                 onClick={() => setNavigating((v) => !v)}
-                className={`flex-1 rounded-xl py-2.5 text-xs font-bold text-white transition ${
+                className={`flex-1 rounded-xl py-2 text-xs font-bold text-white transition sm:py-2.5 ${
                   navigating
                     ? "bg-slate-900 hover:bg-slate-800"
                     : "bg-green-600 hover:bg-green-700"

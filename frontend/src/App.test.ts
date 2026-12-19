@@ -5,6 +5,7 @@ import {
   parseTime12To24,
 } from "./components/DepartModal";
 import {
+  getAvailableVehicleFilters,
   getFirstVehicleFilter,
   orderRoutesTopTwo,
   VEHICLE_FILTERS,
@@ -145,6 +146,21 @@ describe("vehicle filter and top-two ordering", () => {
     expect(res.ordered.map((r) => r.id)).toEqual(["fast", "cheap", "mid", "other"]);
     expect(res.quickestRoute?.id).toBe("fast");
     expect(res.cheapestRoute?.id).toBe("cheap");
+  });
+
+  it("only returns filter chips for modes that actually have routes", () => {
+    const routes = [
+      makeRoute("bus1", 60, 100, "bus", ["ordinary"]),
+      makeRoute("bike1", 40, 200, "ridecheap", ["bike_taxi", "train"]),
+      makeRoute("car1", 50, 500, "car", ["car"]),
+      makeRoute("bus2", 70, 90, "bus", ["trunk"]),
+    ];
+    expect(getAvailableVehicleFilters(routes).map((c) => c.id)).toEqual([
+      "all",
+      "bus",
+      "bike",
+      "car",
+    ]);
   });
 
   it("does not duplicate when the fastest route is also the cheapest", () => {

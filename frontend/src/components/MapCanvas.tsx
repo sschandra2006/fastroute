@@ -418,10 +418,13 @@ export function MapCanvas({
           : activeRoute.polyline;
 
       if (ptsToFit.length >= 2) {
+        const isNarrow = window.innerWidth < 640;
         const bounds = new maplibregl.LngLatBounds();
         ptsToFit.forEach(([lat, lon]) => bounds.extend([lon, lat]));
         map.fitBounds(bounds, {
-          padding: { top: 64, bottom: 48, left: 40, right: 40 },
+          padding: isNarrow
+            ? { top: 56, bottom: 36, left: 28, right: 28 }
+            : { top: 64, bottom: 48, left: 40, right: 40 },
           maxZoom: targetHop ? 13.5 : 12.2,
           duration: 450,
         });
@@ -556,11 +559,11 @@ export function MapCanvas({
 
       {/* Minimal Floating Top-Left Hop / Live Nav Pill */}
       {activeRoute && (
-        <div className="absolute top-3 left-3 right-3 z-10 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
-          <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 shadow-sm">
-            <Navigation className="h-3.5 w-3.5 text-green-600" />
+        <div className="absolute top-2 left-2 right-2 z-10 flex flex-wrap items-center justify-between gap-1.5 pointer-events-none sm:top-3 sm:left-3 sm:right-3 sm:gap-2">
+          <div className="pointer-events-auto flex max-w-full items-center gap-1.5 rounded-full border border-slate-200 bg-white/95 px-2.5 py-1 text-[10px] font-medium text-slate-800 shadow-sm sm:gap-2 sm:bg-white sm:px-3 sm:py-1.5 sm:text-xs">
+            <Navigation className="h-3 w-3 shrink-0 text-green-600 sm:h-3.5 sm:w-3.5" />
             {navigating && activeNavHop ? (
-              <span>
+              <span className="truncate">
                 <strong>
                   {activeNavHop.from_code} → {activeNavHop.to_code}
                 </strong>{" "}
@@ -573,10 +576,10 @@ export function MapCanvas({
               </span>
             ) : pinMode ? (
               <span className="text-green-700 font-semibold">
-                Click map to drop {pinMode === "from" ? "From" : "To"} pin
+                Tap map to drop {pinMode === "from" ? "From" : "To"} pin
               </span>
             ) : (
-              <span>
+              <span className="truncate">
                 {activeRoute.stops.map((_, i) => stopLetter(i)).join(" → ")}
                 {focusedHopStep
                   ? ` · Hop ${stopLetter(focusedHopStep - 1)}→${stopLetter(focusedHopStep)}`
@@ -585,32 +588,32 @@ export function MapCanvas({
             )}
           </div>
 
-          <div className="pointer-events-auto flex items-center gap-1.5">
+          <div className="pointer-events-auto flex items-center gap-1 sm:gap-1.5">
             {onSetPinMode && (
               <>
                 <button
                   type="button"
                   aria-pressed={pinMode === "from"}
                   onClick={() => onSetPinMode(pinMode === "from" ? null : "from")}
-                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1.5 text-[11px] font-medium shadow-sm transition ${
+                  className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-2 py-1 text-[10px] font-medium shadow-sm transition sm:px-2.5 sm:py-1.5 sm:text-[11px] ${
                     pinMode === "from"
                       ? "border-green-600 bg-green-600 text-white"
-                      : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                      : "border-slate-200 bg-white/95 text-slate-700 hover:bg-slate-50 sm:bg-white"
                   }`}
                 >
-                  <MapPin className="h-3 w-3" /> Pin From
+                  <MapPin className="h-2.5 w-2.5 sm:h-3 sm:w-3" /> Pin From
                 </button>
                 <button
                   type="button"
                   aria-pressed={pinMode === "to"}
                   onClick={() => onSetPinMode(pinMode === "to" ? null : "to")}
-                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1.5 text-[11px] font-medium shadow-sm transition ${
+                  className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-2 py-1 text-[10px] font-medium shadow-sm transition sm:px-2.5 sm:py-1.5 sm:text-[11px] ${
                     pinMode === "to"
                       ? "border-red-600 bg-red-600 text-white"
-                      : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                      : "border-slate-200 bg-white/95 text-slate-700 hover:bg-slate-50 sm:bg-white"
                   }`}
                 >
-                  <MapPin className="h-3 w-3" /> Pin To
+                  <MapPin className="h-2.5 w-2.5 sm:h-3 sm:w-3" /> Pin To
                 </button>
               </>
             )}
@@ -618,34 +621,34 @@ export function MapCanvas({
               <button
                 type="button"
                 onClick={() => onSelectHop(null)}
-                className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm hover:bg-slate-50"
+                className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-slate-200 bg-white/95 px-2 py-1 text-[10px] font-medium text-slate-700 shadow-sm hover:bg-slate-50 sm:bg-white sm:px-3 sm:py-1.5 sm:text-xs"
               >
-                <RotateCcw className="h-3 w-3" /> Reset View
+                <RotateCcw className="h-2.5 w-2.5 sm:h-3 sm:w-3" /> Reset View
               </button>
             )}
             {navigating && liveGps && !followCamera && (
               <button
                 type="button"
                 onClick={() => setFollowCamera(true)}
-                className="inline-flex items-center gap-1 rounded-full border border-green-600 bg-white px-2.5 py-1.5 text-xs font-medium text-green-700 shadow-sm hover:bg-green-50"
+                className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-green-600 bg-white/95 px-2 py-1 text-[10px] font-medium text-green-700 shadow-sm hover:bg-green-50 sm:bg-white sm:px-2.5 sm:py-1.5 sm:text-xs"
               >
-                <LocateFixed className="h-3 w-3" /> Re-center
+                <LocateFixed className="h-2.5 w-2.5 sm:h-3 sm:w-3" /> Re-center
               </button>
             )}
             <button
               type="button"
               onClick={onToggleNavigate}
-              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm transition ${
+              className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-1 text-[10px] font-semibold text-white shadow-sm transition sm:gap-1.5 sm:px-3.5 sm:py-1.5 sm:text-xs ${
                 navigating ? "bg-slate-900 hover:bg-slate-800" : "bg-green-600 hover:bg-green-700"
               }`}
             >
               {navigating ? (
                 <>
-                  <Pause className="h-3 w-3" /> Pause
+                  <Pause className="h-2.5 w-2.5 sm:h-3 sm:w-3" /> Pause
                 </>
               ) : (
                 <>
-                  <Play className="h-3 w-3" /> Navigate
+                  <Play className="h-2.5 w-2.5 sm:h-3 sm:w-3" /> Navigate
                 </>
               )}
             </button>
@@ -654,15 +657,15 @@ export function MapCanvas({
       )}
 
       {/* Minimal Bottom-Left Traffic Key */}
-      <div className="pointer-events-none absolute bottom-3 left-3 flex items-center gap-3 rounded-full border border-slate-200 bg-white/95 px-3 py-1 text-[11px] font-medium text-slate-600 shadow-sm">
+      <div className="pointer-events-none absolute bottom-4 left-2 flex items-center gap-2 rounded-full border border-slate-200 bg-white/95 px-2 py-0.5 text-[10px] font-medium text-slate-600 shadow-sm sm:bottom-3 sm:left-3 sm:gap-3 sm:px-3 sm:py-1 sm:text-[11px]">
         <span className="flex items-center gap-1">
-          <span className="h-2 w-2 rounded-full bg-green-600" /> Clear
+          <span className="h-1.5 w-1.5 rounded-full bg-green-600 sm:h-2 sm:w-2" /> Clear
         </span>
         <span className="flex items-center gap-1">
-          <span className="h-2 w-2 rounded-full bg-amber-500" /> Mod
+          <span className="h-1.5 w-1.5 rounded-full bg-amber-500 sm:h-2 sm:w-2" /> Mod
         </span>
         <span className="flex items-center gap-1">
-          <span className="h-2 w-2 rounded-full bg-red-600" /> Jam
+          <span className="h-1.5 w-1.5 rounded-full bg-red-600 sm:h-2 sm:w-2" /> Jam
         </span>
       </div>
     </div>

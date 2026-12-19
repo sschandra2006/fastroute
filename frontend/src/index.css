@@ -5,3 +5,22 @@
   font-size: 10px !important;
   background: rgba(255, 255, 255, 0.85) !important;
 }
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@media (max-width: 639px) {
+  .maplibregl-ctrl-attrib {
+    font-size: 9px !important;
+  }
+
+  .maplibregl-ctrl-bottom-right .maplibregl-ctrl-group {
+    margin: 0 8px 6px 0 !important;
+  }
+}
