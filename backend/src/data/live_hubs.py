@@ -535,7 +535,7 @@ async def fetch_overpass_bus_and_metro(
     if cached and cached[0] > now:
         return cached[1], cached[2]
 
-    ddb_osm = ddb_cache_get(f"overpass:{key[0]}:{key[1]}", settings)
+    ddb_osm = await asyncio.to_thread(ddb_cache_get, f"overpass:{key[0]}:{key[1]}", settings)
     if ddb_osm is not None:
         try:
             b_list = [TransitHub(**h) for h in ddb_osm.get("buses", [])]
@@ -592,7 +592,8 @@ async def fetch_overpass_bus_and_metro(
         return [], []
 
     _OVERPASS_CACHE[key] = (now + max(600.0, float(settings.cache_ttl_seconds)), buses, metros)
-    ddb_cache_put(
+    await asyncio.to_thread(
+        ddb_cache_put,
         f"overpass:{key[0]}:{key[1]}",
         {
             "buses": [h.__dict__ for h in buses],

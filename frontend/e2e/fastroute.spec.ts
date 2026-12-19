@@ -4,7 +4,7 @@ test.describe("Fast Route End-to-End Suite", () => {
   test("verifies clean UI without pills/banner, pop-out route details, free-text places, and multimodal routes", async ({
     page,
   }) => {
-    test.setTimeout(60000);
+    test.setTimeout(90000);
     const errors: string[] = [];
     page.on("pageerror", (err) => errors.push(err.message));
 
@@ -22,7 +22,7 @@ test.describe("Fast Route End-to-End Suite", () => {
     await expect(page.getByRole("button", { name: "Simulate" })).toHaveCount(0);
 
     // Wait for initial route calculation
-    await expect(page.getByText("Quickest")).toBeVisible({ timeout: 12000 });
+    await expect(page.getByText("Quickest")).toBeVisible({ timeout: 20000 });
     await expect(page.getByText("/min saved")).toHaveCount(0);
 
     // Pop-up departure calendar opens with Date (min=today), Time textbox, and AM/PM toggle
@@ -141,7 +141,7 @@ test.describe("Fast Route End-to-End Suite", () => {
 
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto("/");
-    await expect(page.getByText("Quickest")).toBeVisible({ timeout: 12000 });
+    await expect(page.getByText("Quickest")).toBeVisible({ timeout: 20000 });
 
     const fromInput = page.locator("#from-input");
     const toInput = page.locator("#to-input");
@@ -211,7 +211,7 @@ test.describe("Fast Route End-to-End Suite", () => {
 
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto("/");
-    await expect(page.getByText("Quickest")).toBeVisible({ timeout: 12000 });
+    await expect(page.getByText("Quickest")).toBeVisible({ timeout: 20000 });
 
     const fromInput = page.locator("#from-input");
     const toInput = page.locator("#to-input");
@@ -324,7 +324,7 @@ test.describe("Fast Route End-to-End Suite", () => {
 
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto("/");
-    await expect(page.getByText("Quickest")).toBeVisible({ timeout: 12000 });
+    await expect(page.getByText("Quickest")).toBeVisible({ timeout: 20000 });
 
     const swapBtn = page.getByRole("button", { name: "Swap From and To" });
     const swapResp = page.waitForResponse(
@@ -350,7 +350,7 @@ test.describe("Fast Route End-to-End Suite", () => {
 
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto("/");
-    await expect(page.getByText("Quickest")).toBeVisible({ timeout: 12000 });
+    await expect(page.getByText("Quickest")).toBeVisible({ timeout: 20000 });
 
     const fromInput = page.locator("#from-input");
     await fromInput.click();

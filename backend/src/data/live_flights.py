@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
@@ -170,7 +171,7 @@ async def fetch_live_flight_offers(
         return cached[1]
 
     ddb_key = f"flight:{origin_iata}:{dest_iata}:{dep_date}"
-    ddb_hit = ddb_cache_get(ddb_key, settings)
+    ddb_hit = await asyncio.to_thread(ddb_cache_get, ddb_key, settings)
     if ddb_hit is not None:
         try:
             loaded = [LiveFlightOffer(**item) for item in ddb_hit.get("offers", [])]
@@ -242,7 +243,8 @@ async def fetch_live_flight_offers(
 
     if offers:
         _OFFER_CACHE[cache_key] = (now + _FLIGHT_CACHE_TTL, offers)
-        ddb_cache_put(
+        await asyncio.to_thread(
+            ddb_cache_put,
             ddb_key,
             {"offers": [asdict(o) for o in offers]},
             _FLIGHT_CACHE_TTL,

@@ -13,7 +13,13 @@ import httpx
 from config import Settings
 from data.aws_services import ddb_cache_get, ddb_cache_put
 from data.gtfs_loader import CorridorGraph
-from data.multimodal_hubs import dist_km
+from data.multimodal_hubs import (
+    AIRPORT_HUBS,
+    BUS_HUBS,
+    METRO_HUBS,
+    RAIL_HUBS,
+    dist_km,
+)
 from models import PlacePoint
 
 _PLACE_CACHE: dict[str, tuple[float, tuple[str, list[PlacePoint]]]] = {}
@@ -265,6 +271,38 @@ async def fetch_google_routes(
         return []
 
 
+def _fallback_hub_places(cleaned: str) -> list[PlacePoint]:
+    q_norm = cleaned.strip().lower()
+    alias = _CITY_ALIASES.get(q_norm, "")
+    terms = [t for t in (alias, q_norm) if t]
+    out: list[PlacePoint] = []
+    seen: set[tuple[float, float]] = set()
+    for term in terms:
+        for hub in (*BUS_HUBS, *AIRPORT_HUBS, *RAIL_HUBS, *METRO_HUBS):
+            if term in hub.name.lower() or term == hub.code.lower():
+                pt = (round(hub.lat, 4), round(hub.lon, 4))
+                if pt in seen:
+                    continue
+                seen.add(pt)
+                display = (
+                    term.title()
+                    if term == "puducherry" and hub.name.lower().startswith("puducherry")
+                    else hub.name
+                )
+                out.append(
+                    PlacePoint(
+                        id="CUSTOM",
+                        name=display,
+                        lat=hub.lat,
+                        lon=hub.lon,
+                        address=f"{hub.name}, India",
+                    )
+                )
+                if len(out) >= 5:
+                    return out
+    return out
+
+
 async def search_places(
     query: str,
     graph: CorridorGraph,
@@ -376,6 +414,12 @@ async def search_places(
 
         if not remote_results:
             remote_results, provider = await _search_nominatim(client, cleaned)
+
+    if not local_matches and not remote_results:
+        fallback = _fallback_hub_places(cleaned)
+        if fallback:
+            remote_results = fallback
+            provider = "indian_hubs_fallback"
 
     merged = local_matches + remote_results
     if merged:

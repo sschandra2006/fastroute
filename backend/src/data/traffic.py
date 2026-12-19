@@ -92,10 +92,12 @@ async def _fetch_google_edge(
     edge: CorridorEdge,
     graph: CorridorGraph,
     settings: Settings,
+    depart_dt: datetime | None = None,
 ) -> LiveRoadRoute | None:
     if not settings.google_maps_api_key:
         return None
-    key = (edge.from_id, edge.to_id)
+    slot = depart_dt.strftime("%Y%m%d%H") if depart_dt else "now"
+    key = (f"{edge.from_id}:{slot}", edge.to_id)
     now = time.time()
     cached = _GOOGLE_LEG_CACHE.get(key)
     if cached and cached[0] > now:
@@ -103,7 +105,13 @@ async def _fetch_google_edge(
     origin = graph.stops[edge.from_id]
     dest = graph.stops[edge.to_id]
     routes = await fetch_google_routes(
-        client, origin.lat, origin.lon, dest.lat, dest.lon, settings.google_maps_api_key
+        client,
+        origin.lat,
+        origin.lon,
+        dest.lat,
+        dest.lon,
+        settings.google_maps_api_key,
+        depart_dt=depart_dt,
     )
     if routes:
         _GOOGLE_LEG_CACHE[key] = (now + settings.cache_ttl_seconds, routes[0])
@@ -196,13 +204,20 @@ async def _fetch_aws_edge(
     edge: CorridorEdge,
     graph: CorridorGraph,
     settings: Settings,
+    depart_dt: datetime | None = None,
 ) -> LiveRoadRoute | None:
     if not settings.aws_use_location:
         return None
     origin = graph.stops[edge.from_id]
     dest = graph.stops[edge.to_id]
     routes = await fetch_aws_routes(
-        origin.lat, origin.lon, dest.lat, dest.lon, settings, alternatives=False
+        origin.lat,
+        origin.lon,
+        dest.lat,
+        dest.lon,
+        settings,
+        alternatives=False,
+        depart_dt=depart_dt,
     )
     return routes[0] if routes else None
 
@@ -261,12 +276,15 @@ async def _fetch_tomtom_pair(
 async def fetch_corridor_segments(
     graph: CorridorGraph,
     settings: Settings,
+    depart_dt: datetime | None = None,
 ) -> list[SegmentState]:
     """Return live road-snapped segments respecting routing_provider_priority."""
     now = time.time()
+    slot = depart_dt.strftime("%Y%m%d%H") if depart_dt else "now"
     cache_key = (
         f"{settings.routing_provider_priority}:{settings.aws_use_location}:"
-        f"{bool(settings.google_maps_api_key)}:{bool(settings.tomtom_api_key)}:{len(graph.edges)}"
+        f"{bool(settings.google_maps_api_key)}:{bool(settings.tomtom_api_key)}:"
+        f"{len(graph.edges)}:{slot}"
     )
     cached_segs = _CORRIDOR_SEG_CACHE.get(cache_key)
     if cached_segs and cached_segs[0] > now:
@@ -285,13 +303,19 @@ async def fetch_corridor_segments(
             if prov == "google" and settings.google_maps_api_key:
                 primary_results = list(
                     await asyncio.gather(
-                        *[_fetch_google_edge(client, edge, graph, settings) for edge in edges]
+                        *[
+                            _fetch_google_edge(client, edge, graph, settings, depart_dt=depart_dt)
+                            for edge in edges
+                        ]
                     )
                 )
             elif prov == "aws" and settings.aws_use_location:
                 primary_results = list(
                     await asyncio.gather(
-                        *[_fetch_aws_edge(edge, graph, settings) for edge in edges]
+                        *[
+                            _fetch_aws_edge(edge, graph, settings, depart_dt=depart_dt)
+                            for edge in edges
+                        ]
                     )
                 )
 
@@ -321,11 +345,18 @@ async def fetch_corridor_segments(
         zip(edges, primary_results, tomtom_results, strict=True)
     ):
         if p_res is not None:
+            static_dur = p_res.static_duration_min
+            if (
+                static_dur >= p_res.live_duration_min
+                and edge.distance_km <= 40.0
+                and edge.base_duration_min > 0
+            ):
+                static_dur = min(static_dur, edge.base_duration_min)
             segments.append(
                 _build_segment(
                     edge,
                     p_res.distance_km,
-                    p_res.static_duration_min,
+                    static_dur,
                     p_res.live_duration_min,
                     p_res.source,
                     p_res.points,

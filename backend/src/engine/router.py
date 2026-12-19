@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from math import asin, cos, radians, sin, sqrt
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -284,7 +284,16 @@ def _build_hops_and_costs(
 
         depart = cursor + wait
         bus_mult = _road_env_multiplier(weather, is_bus=True) if weather else 1.0
-        dur = round(seg.effective_duration_min * bus_mult, 1)
+        highway_bus_pace = (
+            1.22
+            if (
+                edge.service_type == "trunk"
+                and seg.distance_km >= 40.0
+                and seg.source != "baseline_fallback"
+            )
+            else 1.0
+        )
+        dur = round(seg.effective_duration_min * bus_mult * highway_bus_pace, 1)
         arrive = depart + dur
         dur_rng = _hop_duration_range(dur, seg.traffic_delay_min)
         cum_low += int(wait) + dur_rng[0]
@@ -1128,7 +1137,15 @@ def optimize_corridor(
         expected_dur = round(hops[-1].arrive_offset_min, 1)
         p_catch = compute_catch_probability(strategy, legs, weather, transfer_count=transfer_count)
         meat = compute_meat_min(
-            sum(round(s.effective_duration_min * bus_env_mult, 1) for s in legs),
+            sum(
+                round(
+                    s.effective_duration_min
+                    * bus_env_mult
+                    * (1.22 if s.distance_km >= 40.0 and s.source != "baseline_fallback" else 1.0),
+                    1,
+                )
+                for s in legs
+            ),
             p_catch,
             transfer_count=transfer_count,
             strategy=strategy,
@@ -1144,6 +1161,9 @@ def optimize_corridor(
         if rc_leg_info is not None:
             rc_from, rc_to, rc_seg, _ = rc_leg_info
             drop_stop = rc_from
+            drop_offset = next(
+                (h.depart_offset_min for h in hops if h.from_id == rc_from.id), 0.0
+            )
             drop_quotes = estimate_ridecheap_quotes(
                 pickup=rc_from,
                 destination=rc_to,
@@ -1152,7 +1172,7 @@ def optimize_corridor(
                 luggage_mode=req.luggage_mode,
                 night_safety=req.night_safety,
                 weather=weather,
-                depart_dt=base_dt,
+                depart_dt=base_dt + timedelta(minutes=drop_offset),
             )
             drop_groups = group_ridecheap_by_category(drop_quotes)
 
@@ -1207,9 +1227,15 @@ def optimize_corridor(
         rc_seg = _direct_pair_segment(rc_from, rc_to, seg_map)
         rc_path = [origin_node.id, dest_node.id]
         rc_leg_idx = 0
+        rc_drop_offset = 0.0
     else:
         rc_from, rc_to, rc_seg, rc_leg_idx = rc_candidate
         rc_path = direct_bus.stops
+        rc_drop_offset = (
+            direct_bus.hops[rc_leg_idx].depart_offset_min
+            if rc_leg_idx < len(direct_bus.hops)
+            else 0.0
+        )
 
     ridecheap_options = estimate_ridecheap_quotes(
         pickup=rc_from,
@@ -1219,7 +1245,7 @@ def optimize_corridor(
         luggage_mode=req.luggage_mode,
         night_safety=req.night_safety,
         weather=weather,
-        depart_dt=base_dt,
+        depart_dt=base_dt + timedelta(minutes=rc_drop_offset),
     )
     ridecheap_groups = group_ridecheap_by_category(ridecheap_options)
     cheapest_ride = ridecheap_options[0]
@@ -1240,7 +1266,12 @@ def optimize_corridor(
         )
         rc_raw_dur = (
             sum(
-                round(s.effective_duration_min * bus_env_mult, 1)
+                round(
+                    s.effective_duration_min
+                    * bus_env_mult
+                    * (1.22 if s.distance_km >= 40.0 and s.source != "baseline_fallback" else 1.0),
+                    1,
+                )
                 for i, s in enumerate(rc_legs)
                 if i != rc_leg_idx
             )
@@ -1293,6 +1324,93 @@ def optimize_corridor(
 
     # Also add MMTS / Metro / Regional Train options when corridor stops match!
     direct_km = haversine_km(origin_node.lat, origin_node.lon, dest_node.lat, dest_node.lon)
+    if req.trunk_ticket_paid == 0 and direct_km >= 40.0 and direct_bus.hops:
+        road_segs = [
+            seg_map[(direct_bus.stops[i], direct_bus.stops[i + 1])]
+            for i in range(len(direct_bus.stops) - 1)
+        ]
+        corridor_km = round(sum(s.distance_km for s in road_segs), 2)
+        corridor_car_dur = round(
+            sum(s.effective_duration_min for s in road_segs)
+            * _road_env_multiplier(weather, is_bus=False),
+            1,
+        )
+        corridor_delay = round(sum(s.traffic_delay_min for s in road_segs), 1)
+        corridor_seg = SegmentState(
+            from_id=origin_node.id,
+            to_id=dest_node.id,
+            distance_km=corridor_km,
+            base_duration_min=round(sum(s.base_duration_min for s in road_segs), 1),
+            traffic_delay_min=corridor_delay,
+            effective_duration_min=corridor_car_dur,
+            geometry=direct_bus.polyline,
+            source=road_segs[0].source,
+        )
+        corridor_label = "Via Alwal & Shamirpet"
+        for opt_id, opt_name, leg_mode, leg_lbl, fare_mid, fare_rng, wait_m, dur_mult in (
+            (
+                "car_fuel",
+                f"Own Car (Fuel + Tolls — {corridor_label})",
+                "car",
+                f"Own Car Drive ({corridor_label})",
+                float(round(corridor_km * 6.8)),
+                (float(round(corridor_km * 6.0)), float(round(corridor_km * 7.8))),
+                2.0,
+                1.0,
+            ),
+            (
+                "carpool_blablacar",
+                f"BlaBlaCar Carpool ({corridor_label})",
+                "carpool",
+                f"BlaBlaCar Shared Seat ({corridor_label})",
+                float(round(max(85.0, corridor_km * 2.3))),
+                (
+                    float(round(max(70.0, corridor_km * 1.9))),
+                    float(round(max(110.0, corridor_km * 2.8))),
+                ),
+                12.0,
+                1.08,
+            ),
+            (
+                "car_direct",
+                f"Car / Cab Drive · Rapido ({corridor_label})",
+                "cab",
+                f"Rapido / Intercity Cab ({corridor_label})",
+                float(round(corridor_km * 10.5)),
+                (float(round(corridor_km * 9.0)), float(round(corridor_km * 12.0))),
+                5.0,
+                1.05,
+            ),
+        ):
+            all_options.append(
+                _make_direct_option(
+                    opt_id,
+                    opt_name,
+                    "car",
+                    "direct_lateral" if opt_id != "carpool_blablacar" else "split_lateral",
+                    LegSpec(
+                        origin_node,
+                        dest_node,
+                        leg_mode,
+                        leg_lbl,
+                        corridor_km,
+                        round(corridor_car_dur * dur_mult, 1),
+                        corridor_delay,
+                        wait_m,
+                        5,
+                        fare_mid,
+                        fare_rng,
+                        direct_bus.polyline,
+                    ),
+                    corridor_seg,
+                    weather,
+                    base_dt,
+                    False,
+                    f"Direct highway corridor ({corridor_label}).",
+                    data_authenticity="Live Road + Tariff",
+                )
+            )
+
     mm_opts, mm_stops = add_multimodal_options(
         req, origin_node, dest_node, direct_km, weather, base_dt
     )

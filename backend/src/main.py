@@ -394,7 +394,8 @@ async def _evaluate_corridor(req: OptimizeRequest, persist: bool) -> OptimizeRes
         if origin_id == dest_id:
             raise HTTPException(status_code=400, detail="Origin and destination must be different.")
         patched_req = req.model_copy(update={"origin_id": origin_id, "destination_id": dest_id})
-        segments = await fetch_corridor_segments(graph, cfg)
+        corridor_depart = _parse_departure_dt(req.departure_time)
+        segments = await fetch_corridor_segments(graph, cfg, depart_dt=corridor_depart)
         result = optimize_corridor(patched_req, graph, segments, weather, cfg)
 
     if cfg.bedrock_model_id and result.routes:

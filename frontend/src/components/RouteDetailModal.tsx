@@ -167,9 +167,11 @@ export function RouteDetailModal({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="min-w-0">
                   <div className="text-[10px] font-semibold uppercase tracking-wide text-green-700">
-                    {route.drop_stop_id === route.hops[0]?.from_id
-                      ? `Direct ride from ${route.drop_stop_name.split(" (")[0]}`
-                      : `Last-mile ride from ${route.drop_stop_name.split(" (")[0]} → ${route.hops[route.hops.length - 1]?.to_name.split(" (")[0] ?? "Dest"}`}
+                    {route.primary_mode === "ridecheap"
+                      ? `Compare ride apps (${route.drop_stop_name.split(" (")[0]} → ${route.hops[route.hops.length - 1]?.to_name.split(" (")[0] ?? "Dest"})`
+                      : route.drop_stop_id === route.hops[0]?.from_id
+                        ? `Direct ride from ${route.drop_stop_name.split(" (")[0]}`
+                        : `Last-mile ride from ${route.drop_stop_name.split(" (")[0]} → ${route.hops[route.hops.length - 1]?.to_name.split(" (")[0] ?? "Dest"}`}
                   </div>
                   <div className="text-xs font-semibold text-slate-900">
                     {cheapestGroup.category_name} ·{" "}

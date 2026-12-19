@@ -64,6 +64,7 @@ from engine.router import (
     _parse_departure_dt,
     _prune_pareto_routes,
     haversine_km,
+    optimize_corridor,
     optimize_custom_places,
 )
 from main import app
@@ -867,3 +868,43 @@ def test_departure_time_aware_rail_metro_flight_and_aws_helpers() -> None:
     assert _effective_aws_departure_iso(future_dt) == future_dt.isoformat()
     past_dt = datetime.now(_IST) - timedelta(hours=2)
     assert _effective_aws_departure_iso(past_dt) > past_dt.isoformat()
+
+
+def test_corridor_night_arrival_surge_and_full_car_lineup() -> None:
+    from config import get_settings
+
+    graph = load_corridor_graph()
+    cfg = get_settings()
+    segs = [
+        SegmentState(
+            from_id=e.from_id,
+            to_id=e.to_id,
+            distance_km=e.distance_km,
+            base_duration_min=e.base_duration_min,
+            traffic_delay_min=0.0,
+            effective_duration_min=e.base_duration_min,
+            source="aws_location_routes" if e.distance_km >= 40.0 else "baseline_fallback",
+        )
+        for e in graph.edges.values()
+    ]
+    day_res = optimize_corridor(
+        OptimizeRequest(trunk_ticket_paid=0, departure_time="2027-01-09T10:00:00"),
+        graph,
+        segs,
+        _base_weather(),
+        cfg,
+    )
+    night_arr_res = optimize_corridor(
+        OptimizeRequest(trunk_ticket_paid=0, departure_time="2027-01-09T21:20:00"),
+        graph,
+        segs,
+        _base_weather(),
+        cfg,
+    )
+    day_ids = {r.id for r in day_res.routes}
+    assert {"car_fuel", "carpool_blablacar", "car_direct"}.issubset(day_ids)
+    rc_day = next(r for r in day_res.routes if r.id == "ridecheap_switch")
+    rc_night = next(r for r in night_arr_res.routes if r.id == "ridecheap_switch")
+    assert rc_night.cost.total_cost_inr > rc_day.cost.total_cost_inr
+    bus_day = next(r for r in day_res.routes if r.id == "direct_lateral")
+    assert bus_day.hops[0].duration_min > segs[0].effective_duration_min * 1.15

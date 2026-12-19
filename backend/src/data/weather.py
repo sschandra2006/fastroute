@@ -280,7 +280,7 @@ async def fetch_corridor_weather(
     if cached and cached[0] > now:
         return cached[1]
 
-    ddb_item = ddb_cache_get(f"weather:{cache_key}", settings)
+    ddb_item = await asyncio.to_thread(ddb_cache_get, f"weather:{cache_key}", settings)
     if ddb_item is not None:
         try:
             snap = WeatherSnapshot(**ddb_item)
@@ -321,7 +321,11 @@ async def fetch_corridor_weather(
 
     _WEATHER_CACHE[cache_key] = (now + settings.cache_ttl_seconds, snapshot)
     if snapshot.source in {"google_weather", "open_meteo"}:
-        ddb_cache_put(
-            f"weather:{cache_key}", snapshot.model_dump(), settings.cache_ttl_seconds, settings
+        await asyncio.to_thread(
+            ddb_cache_put,
+            f"weather:{cache_key}",
+            snapshot.model_dump(),
+            settings.cache_ttl_seconds,
+            settings,
         )
     return snapshot
