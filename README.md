@@ -1,32 +1,30 @@
 # Fast Route (`fastroute`) + RideCheap
 
-A regional-to-urban mid-journey transit switch and fare-transparency optimizer for North Hyderabad (**Godavarikhani -> Shamirpet -> Alwal -> Suchitra / Secunderabad -> Gandimaisamma**).
+A nationwide multi-modal Indian transit & corridor optimizer (**Bus, Metro, MMTS, Rail, Flight, Ferry/Ship, Walk & RideCheap**) with live road traffic, weather, elevation/terrain, air quality, and real-time hop-by-hop guidance.
 
-## Problem & Solution
+## Key Capabilities
 
-Regional commuters arriving on trunk buses often stay onboard through congested urban hubs like **Secunderabad / JBS**, losing 35–60 minutes in traffic or winter fog bottlenecks even after paying their sunk trunk fare (e.g., `₹430`). **Fast Route** evaluates mid-journey lateral switches at **Alwal** (direct **24S/273** `430 + 40`, split via **Suchitra** `430 + 20 + 40`, or **RideCheap** on-demand handoff) using:
-
-* **Sunk-cost-aware TGSRTC economics** with **Mahalakshmi** `₹0` free-bus waiver support and marginal `₹/min saved`.
-* **Stochastic `P(catch)` & MEAT** factoring in **Open-Meteo** winter visibility and **TomTom** corridor delays.
-* **Anti-flapping hysteresis gate** (suppresses switches saving under 15 min or below 80% connection survival unless a budgeted RideCheap backup exists).
-* **RideCheap comparator** sorting Bike-Taxi, ONDC-ready Auto, and Economy Cab estimates cheapest-first with pre-filled mobile deep-link URIs.
+* **Multi-modal path discovery:** Compares multiple road alternatives, up to 3 trains (`Express` vs `Vande Bharat/Rajdhani`), composite `Metro + Train`, live `TRANSIT` legs, up to 3 flights, coastal ferries, pedestrian transfers (`walk` `< 1.2 km`), `Own Car (Fuel + Tolls)`, `Car / Cab Drive`, and `Direct RideCheap`.
+* **Live AWS & Google Stack:** Uses **Amazon Location Service** (`geo-routes` + `geo-places`), **Amazon Bedrock**, **Amazon S3**, **Amazon DynamoDB**, **Amazon SNS**, plus **Google Routes** (`TRAFFIC_AWARE`, `TRANSIT`, `tolls`, turn-by-turn steps), **Google Weather / Elevation / Air Quality**, **Open-Meteo**, and **DataMeet Rail**.
+* **Sunk-cost & Mahalakshmi aware:** Supports free-bus waivers (`₹0`), time-of-day surge multipliers (rush hour & late night), highway tolls, and non-dominated Pareto pruning.
+* **Pin-drop & live navigation:** Map `Pin From` / `Pin To`, GPS-biased place search, departure-time planning, mode filter chips (`All`, `Train`, `Bus`, `Flight`, `Metro`, `Drive / Ride`), turn-by-turn hop instructions, and live `watchPosition` navigation.
 
 ## Repository Structure
 
 ```text
 fastroute/
-├── template.yaml           # AWS SAM IaC (Lambda, HTTP API Gateway, S3, DynamoDB, EventBridge, SNS)
+├── template.yaml           # AWS SAM IaC (CloudFront + Lambda + HTTP API + S3 + DynamoDB + SNS + Location)
 ├── backend/
 │   ├── requirements.txt    # Runtime Lambda dependencies (FastAPI, Mangum, Pydantic, httpx, boto3)
 │   ├── requirements-dev.txt
 │   ├── pyproject.toml
 │   ├── src/
-│   │   ├── main.py         # FastAPI app + Mangum Lambda handler
+│   │   ├── main.py         # FastAPI app + Mangum Lambda handler (/optimize, /places/search, /stops/nearest)
 │   │   ├── monitor_handler.py # EventBridge corridor monitor + SNS alerts
-│   │   ├── data/           # GTFS corridor graph, TomTom traffic client, Open-Meteo weather client
-│   │   └── engine/         # Cost, RideCheap, reliability (P(catch)/MEAT), hysteresis policy, router
-│   └── tests/              # pytest unit and FastAPI TestClient contract tests
-└── frontend/               # React + Vite + Tailwind CSS + MapLibre GL dashboard
+│   │   ├── data/           # AWS Location, Google Routes/Weather/AQI/Elevation, Aviationstack, Rail/Metro hubs
+│   │   └── engine/         # Cost, RideCheap surge, reliability (P(catch)/MEAT), multimodal & Pareto router
+│   └── tests/              # pytest unit, accuracy, bias & live .env integration tests
+└── frontend/               # React + Vite + Tailwind CSS + MapLibre GL app + Playwright E2E tests
 ```
 
 ## Local Development

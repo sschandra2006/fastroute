@@ -143,9 +143,20 @@ export function RouteDetailModal({
                         ? "₹0 (Mahalakshmi)"
                         : hop.fare_inr > 0
                           ? `₹${Math.round(hop.fare_inr)}`
-                          : "Trunk included"}
+                          : "Bus ticket included"}
                     </span>
                   </div>
+
+                  {isFocused && hop.instructions && hop.instructions.length > 0 && (
+                    <ul className="mt-2 space-y-1 border-t border-green-200/80 pt-2 text-[11px] text-slate-700">
+                      {hop.instructions.slice(0, 4).map((step, idx) => (
+                        <li key={idx} className="flex items-start gap-1.5">
+                          <span className="mt-0.5 h-1.5 w-1.5 shrink-0 rounded-full bg-green-600" />
+                          <span>{step}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </button>
               );
             })}
@@ -156,7 +167,9 @@ export function RouteDetailModal({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="min-w-0">
                   <div className="text-[10px] font-semibold uppercase tracking-wide text-green-700">
-                    Cheapest ride from {route.drop_stop_name.split(" (")[0]}
+                    {route.drop_stop_id === route.hops[0]?.from_id
+                      ? `Direct ride from ${route.drop_stop_name.split(" (")[0]}`
+                      : `Last-mile ride from ${route.drop_stop_name.split(" (")[0]} → ${route.hops[route.hops.length - 1]?.to_name.split(" (")[0] ?? "Dest"}`}
                   </div>
                   <div className="text-xs font-semibold text-slate-900">
                     {cheapestGroup.category_name} ·{" "}

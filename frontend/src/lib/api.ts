@@ -23,8 +23,16 @@ export async function evaluateJourney(
   return (await res.json()) as OptimizeResponse;
 }
 
-export async function searchPlaces(query: string): Promise<PlaceSearchResponse> {
-  const res = await fetch(`${API_BASE}/places/search?q=${encodeURIComponent(query)}`);
+export async function searchPlaces(
+  query: string,
+  bias?: { lat: number; lon: number },
+): Promise<PlaceSearchResponse> {
+  const params = new URLSearchParams({ q: query });
+  if (bias) {
+    params.set("lat", String(bias.lat));
+    params.set("lon", String(bias.lon));
+  }
+  const res = await fetch(`${API_BASE}/places/search?${params.toString()}`);
   if (!res.ok) {
     throw new Error(`Place search error (${res.status})`);
   }

@@ -16,6 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from mangum import Mangum
 
 from config import Settings, get_settings
+from data.aws_services import emit_cloudwatch_metrics, generate_bedrock_advice
 from data.google_maps import search_places
 from data.gtfs_loader import load_corridor_graph
 from data.live_flights import LiveFlightOffer, fetch_live_flight_offers
@@ -76,6 +77,19 @@ def create_app() -> FastAPI:
     async def health() -> HealthResponse:
         graph = load_corridor_graph()
         cfg = get_settings()
+        active_aws: list[str] = []
+        if cfg.s3_bucket:
+            active_aws.append("Amazon S3")
+        if cfg.ddb_table:
+            active_aws.append("Amazon DynamoDB")
+        if cfg.aws_use_location:
+            active_aws.append("Amazon Location Service")
+        if cfg.bedrock_model_id:
+            active_aws.append("Amazon Bedrock")
+        if cfg.cloudwatch_namespace:
+            active_aws.append("Amazon CloudWatch")
+        if cfg.sns_topic_arn:
+            active_aws.append("Amazon SNS")
         return HealthResponse(
             status="ok",
             service="fastroute",
@@ -84,13 +98,24 @@ def create_app() -> FastAPI:
             tomtom_configured=bool(cfg.tomtom_api_key),
             s3_configured=bool(cfg.s3_bucket),
             ddb_configured=bool(cfg.ddb_table),
+            aws_location_configured=cfg.aws_use_location,
+            bedrock_configured=bool(cfg.bedrock_model_id),
+            cloudwatch_configured=bool(cfg.cloudwatch_namespace),
+            sns_configured=bool(cfg.sns_topic_arn),
+            aws_services_active=active_aws,
         )
 
     @app.get("/places/search", response_model=PlaceSearchResponse)
-    async def places_search(q: str = Query(default="", max_length=120)) -> PlaceSearchResponse:
+    async def places_search(
+        q: str = Query(default="", max_length=120),
+        lat: float | None = Query(default=None, ge=-90.0, le=90.0),
+        lon: float | None = Query(default=None, ge=-180.0, le=180.0),
+    ) -> PlaceSearchResponse:
         graph = load_corridor_graph()
         cfg = get_settings()
-        provider, results = await search_places(q, graph, cfg)
+        b_lat = 17.48 if lat is None else lat
+        b_lon = 78.48 if lon is None else lon
+        provider, results = await search_places(q, graph, cfg, bias_lat=b_lat, bias_lon=b_lon)
         return PlaceSearchResponse(query=q, provider=provider, results=results)
 
     @app.get("/stops/nearest", response_model=NearestStopsResponse)
@@ -135,8 +160,17 @@ def create_app() -> FastAPI:
         graph = load_corridor_graph()
         if req.pickup_id not in graph.stops or req.destination_id not in graph.stops:
             raise HTTPException(status_code=404, detail="Unknown pickup or destination stop id.")
-        segments = await fetch_corridor_segments(
-            graph, cfg, simulated_delay_min=req.simulated_traffic_delay_min
+        pickup = graph.stops[req.pickup_id]
+        dest = graph.stops[req.destination_id]
+        segments, weather = await asyncio.gather(
+            fetch_corridor_segments(graph, cfg),
+            fetch_corridor_weather(
+                cfg,
+                lat=dest.lat,
+                lon=dest.lon,
+                origin_lat=pickup.lat,
+                origin_lon=pickup.lon,
+            ),
         )
         seg = next(
             (s for s in segments if s.from_id == req.pickup_id and s.to_id == req.destination_id),
@@ -147,8 +181,6 @@ def create_app() -> FastAPI:
                 (s for s in segments if s.from_id == "ALWL" and s.to_id == "GDM"),
                 segments[0],
             )
-        pickup = graph.stops[req.pickup_id]
-        dest = graph.stops[req.destination_id]
         quotes = estimate_ridecheap_quotes(
             pickup=pickup,
             destination=dest,
@@ -156,6 +188,7 @@ def create_app() -> FastAPI:
             traffic_duration_min=seg.effective_duration_min,
             luggage_mode=req.luggage_mode,
             night_safety=req.night_safety,
+            weather=weather,
         )
         groups = group_ridecheap_by_category(quotes)
         return RideCheapResponse(
@@ -206,14 +239,17 @@ def _to_stop_node(
 
 
 async def _evaluate_corridor(req: OptimizeRequest, persist: bool) -> OptimizeResponse:
+    t0 = time.perf_counter()
     cfg = get_settings()
     graph = load_corridor_graph()
+    origin_target = req.origin_place or graph.stops.get(req.origin_id, graph.stops["GDK"])
     dest_target = req.destination_place or graph.stops.get(req.destination_id, graph.stops["GDM"])
     weather = await fetch_corridor_weather(
         cfg,
-        simulated_fog_level=req.simulated_fog_level,
         lat=dest_target.lat,
         lon=dest_target.lon,
+        origin_lat=origin_target.lat,
+        origin_lon=origin_target.lon,
     )
 
     has_custom_origin = req.origin_place is not None and req.origin_place.id not in graph.stops
@@ -236,7 +272,7 @@ async def _evaluate_corridor(req: OptimizeRequest, persist: bool) -> OptimizeRes
             raise HTTPException(
                 status_code=400, detail="Origin and destination must be different places."
             )
-        await ensure_open_datasets_loaded()
+        await ensure_open_datasets_loaded(settings=cfg)
         (
             live_routes,
             transit_routes,
@@ -264,7 +300,9 @@ async def _evaluate_corridor(req: OptimizeRequest, persist: bool) -> OptimizeRes
 
         flight_tasks: dict[tuple[str, str], Coroutine[object, object, list[LiveFlightOffer]]] = {}
         direct_km = haversine_km(origin_node.lat, origin_node.lon, dest_node.lat, dest_node.lon)
-        if direct_km >= 280.0 and cfg.amadeus_client_id and cfg.amadeus_client_secret:
+        if direct_km >= 280.0 and (
+            cfg.serpapi_key or cfg.searchapi_key or cfg.aviationstack_key
+        ):
             a_o = best_enroute_hub(
                 origin_node.lat,
                 origin_node.lon,
@@ -354,13 +392,41 @@ async def _evaluate_corridor(req: OptimizeRequest, persist: bool) -> OptimizeRes
         if origin_id == dest_id:
             raise HTTPException(status_code=400, detail="Origin and destination must be different.")
         patched_req = req.model_copy(update={"origin_id": origin_id, "destination_id": dest_id})
-        segments = await fetch_corridor_segments(
-            graph, cfg, simulated_delay_min=req.simulated_traffic_delay_min
-        )
+        segments = await fetch_corridor_segments(graph, cfg)
         result = optimize_corridor(patched_req, graph, segments, weather, cfg)
 
+    if cfg.bedrock_model_id and result.routes:
+        fastest_r = result.routes[0]
+        cheapest_r = min(result.routes, key=lambda r: r.cost.total_cost_inr)
+        advice = await generate_bedrock_advice(
+            result.origin.name,
+            result.destination.name,
+            fastest_r.name,
+            f"{fastest_r.duration_range_min[0]}-{fastest_r.duration_range_min[1]} min",
+            cheapest_r.name,
+            f"INR {int(cheapest_r.cost.cost_range_inr[0])}",
+            cfg,
+        )
+        if advice:
+            result = result.model_copy(
+                update={
+                    "switch_decision": result.switch_decision.model_copy(
+                        update={"reason": f"{result.switch_decision.reason} · AI Tip: {advice}"}
+                    ),
+                    "data_sources": [*result.data_sources, "Amazon Bedrock AI"],
+                }
+            )
+
+    if cfg.cloudwatch_namespace and result.routes:
+        await emit_cloudwatch_metrics(
+            len(result.routes),
+            result.routes[0].expected_duration_min,
+            (time.perf_counter() - t0) * 1000.0,
+            cfg,
+        )
+
     if persist:
-        _persist_decision(result, cfg)
+        await asyncio.to_thread(_persist_decision, result, cfg)
     return result
 
 

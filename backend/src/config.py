@@ -12,10 +12,15 @@ class Settings:
 
     google_maps_api_key: str
     tomtom_api_key: str
-    amadeus_client_id: str
-    amadeus_client_secret: str
-    amadeus_host: str
+    serpapi_key: str
+    searchapi_key: str
+    aviationstack_key: str
+    aws_use_location: bool
+    routing_provider_priority: str
+    bedrock_model_id: str
+    cloudwatch_namespace: str
     s3_bucket: str
+    s3_open_data_prefix: str
     corridor_s3_key: str
     ddb_table: str
     sns_topic_arn: str
@@ -37,14 +42,23 @@ def get_settings() -> Settings:
     return Settings(
         google_maps_api_key=os.getenv("GOOGLE_MAPS_API_KEY", "").strip(),
         tomtom_api_key=os.getenv("TOMTOM_API_KEY", "").strip(),
-        amadeus_client_id=os.getenv("AMADEUS_CLIENT_ID", "").strip(),
-        amadeus_client_secret=os.getenv("AMADEUS_CLIENT_SECRET", "").strip(),
-        amadeus_host=os.getenv(
-            "AMADEUS_HOST", "https://test.api.amadeus.com"
-        ).strip().rstrip("/"),
+        serpapi_key=os.getenv("SERPAPI_KEY", "").strip(),
+        searchapi_key=os.getenv("SEARCHAPI_KEY", "").strip(),
+        aviationstack_key=os.getenv("AVIATIONSTACK_KEY", "").strip(),
+        aws_use_location=os.getenv("AWS_USE_LOCATION", "false").strip().lower()
+        in {"1", "true", "yes"},
+        routing_provider_priority=(
+            os.getenv("ROUTING_PROVIDER_PRIORITY", "auto").strip().lower() or "auto"
+        ),
+        bedrock_model_id=os.getenv("BEDROCK_MODEL_ID", "").strip(),
+        cloudwatch_namespace=os.getenv("CLOUDWATCH_NAMESPACE", "").strip(),
         s3_bucket=os.getenv("FASTROUTE_S3_BUCKET", "").strip(),
+        s3_open_data_prefix=os.getenv("FASTROUTE_S3_OPEN_DATA_PREFIX", "open_data").strip("/"),
         corridor_s3_key=os.getenv("FASTROUTE_CORRIDOR_S3_KEY", "corridor_graph.json").strip(),
-        ddb_table=os.getenv("FASTROUTE_DDB_TABLE", "FastRouteState").strip(),
+        ddb_table=os.getenv(
+            "FASTROUTE_DDB_TABLE",
+            "FastRouteState" if os.getenv("AWS_LAMBDA_FUNCTION_NAME") else "",
+        ).strip(),
         sns_topic_arn=os.getenv("FASTROUTE_SNS_TOPIC_ARN", "").strip(),
         aws_region=os.getenv("AWS_REGION", "ap-south-1").strip(),
         cors_origins=origins or ("*",),

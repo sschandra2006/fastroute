@@ -167,7 +167,7 @@ def _classify_strategy(
 
 def _path_name(path: list[str], strategy: str) -> str:
     if path == ["GDK", "SHMP", "ALWL", "SEC", "GDM"]:
-        return "Usual Trunk via Secunderabad / JBS"
+        return "Usual Bus via Secunderabad / JBS"
     if path == ["GDK", "SHMP", "ALWL", "GDM"]:
         return "Alwal Direct Lateral (24S / 273)"
     if path == ["GDK", "SHMP", "ALWL", "SUCH", "GDM"]:
@@ -193,6 +193,7 @@ def _build_hops_and_costs(
     mahalakshmi_eligible: bool,
     trunk_ticket_paid: float,
     base_dt: datetime,
+    weather: WeatherSnapshot | None = None,
     ridecheap_leg_index: int | None = None,
     ridecheap_quote: RideCheapQuote | None = None,
 ) -> tuple[
@@ -282,7 +283,8 @@ def _build_hops_and_costs(
         wait = 5.0 if (idx > 0 and needs_wait) else 0.0
 
         depart = cursor + wait
-        dur = seg.effective_duration_min
+        bus_mult = _road_env_multiplier(weather, is_bus=True) if weather else 1.0
+        dur = round(seg.effective_duration_min * bus_mult, 1)
         arrive = depart + dur
         dur_rng = _hop_duration_range(dur, seg.traffic_delay_min)
         cum_low += int(wait) + dur_rng[0]
@@ -372,26 +374,40 @@ def _assign_badges(routes: list[RouteOption], max_extra_budget: float) -> list[R
     return badged
 
 
+def _road_env_multiplier(weather: WeatherSnapshot, is_bus: bool = False) -> float:
+    """Adjust road speed for real precipitation, fog visibility, and terrain climb."""
+    mult = 1.0
+    if weather.precipitation_mm >= 8.0:
+        mult += 0.16 if is_bus else 0.12
+    elif weather.precipitation_mm >= 1.0:
+        mult += 0.08 if is_bus else 0.06
+    if weather.visibility_m < 400:
+        mult += 0.18
+    elif weather.visibility_m < 1200:
+        mult += 0.09
+    if weather.terrain_grade_pct >= 2.5 or weather.elevation_gain_m >= 180.0:
+        mult += 0.08 if is_bus else 0.04
+    return mult
+
+
 def _direct_pair_segment(
     origin: StopNode,
     dest: StopNode,
     seg_map: dict[tuple[str, str], SegmentState],
-    simulated_delay_min: float,
 ) -> SegmentState:
     if (origin.id, dest.id) in seg_map:
         return seg_map[(origin.id, dest.id)]
     dist_km = _road_estimate_km(origin, dest)
     base_min = round(max(10.0, dist_km * 2.2), 1)
-    delay = round(simulated_delay_min * 0.2, 1) if simulated_delay_min > 0 else 0.0
     return SegmentState(
         from_id=origin.id,
         to_id=dest.id,
         distance_km=dist_km,
         base_duration_min=base_min,
-        traffic_delay_min=delay,
-        effective_duration_min=round(base_min + delay, 1),
+        traffic_delay_min=0.0,
+        effective_duration_min=base_min,
         geometry=[(origin.lat, origin.lon), (dest.lat, dest.lon)],
-        source="simulated" if delay > 0 else "baseline_fallback",
+        source="baseline_fallback",
     )
 
 
@@ -399,16 +415,15 @@ def _pick_urban_ridecheap_leg(
     path: list[str],
     seg_map: dict[tuple[str, str], SegmentState],
     graph: CorridorGraph,
-    simulated_delay_min: float,
 ) -> tuple[StopNode, StopNode, SegmentState, int] | None:
     if len(path) >= 2:
         last_from, last_to = graph.stops[path[-2]], graph.stops[path[-1]]
-        last_seg = _direct_pair_segment(last_from, last_to, seg_map, simulated_delay_min)
+        last_seg = _direct_pair_segment(last_from, last_to, seg_map)
         if last_seg.distance_km <= _MAX_URBAN_RIDECHEAP_KM:
             return last_from, last_to, last_seg, len(path) - 2
 
         first_from, first_to = graph.stops[path[0]], graph.stops[path[1]]
-        first_seg = _direct_pair_segment(first_from, first_to, seg_map, simulated_delay_min)
+        first_seg = _direct_pair_segment(first_from, first_to, seg_map)
         if first_seg.distance_km <= _MAX_URBAN_RIDECHEAP_KM:
             return first_from, first_to, first_seg, 0
     return None
@@ -419,14 +434,26 @@ def _collect_data_sources(segments: list[SegmentState], weather: WeatherSnapshot
     seg_srcs = {s.source for s in segments}
     if "google_routes_live" in seg_srcs:
         sources.append("Google Routes API (Live Traffic)")
+    elif "aws_location_routes" in seg_srcs:
+        sources.append("Amazon Location Service (geo-routes)")
     elif "tomtom_live" in seg_srcs:
         sources.append("TomTom Live Traffic")
     elif "osrm_road_live" in seg_srcs:
         sources.append("OSRM OpenStreetMap Road Routing")
     if "google_transit_live" in seg_srcs:
         sources.append("Google Routes TRANSIT")
-    if weather.source == "open_meteo":
+    if weather.source == "google_weather":
+        sources.append("Google Weather API")
+    elif weather.source == "open_meteo":
         sources.append("Open-Meteo Live Weather")
+    if weather.elevation_source == "google_elevation":
+        sources.append("Google Elevation API")
+    elif weather.elevation_source == "copernicus_dem":
+        sources.append("Copernicus 30m DEM Terrain")
+    if weather.air_quality_source == "google_air_quality":
+        sources.append("Google Air Quality API")
+    elif weather.air_quality_source == "open_meteo_aqi":
+        sources.append("Open-Meteo Air Quality (AQI)")
     sources.append("Regional Bus/Rail/Air Tariff Bands")
     return sources
 
@@ -485,6 +512,82 @@ def _make_direct_option(
     )
 
 
+def _parse_departure_dt(departure_time: str | None) -> datetime:
+    if not departure_time or not departure_time.strip():
+        return datetime.now(_IST)
+    try:
+        parsed = datetime.fromisoformat(departure_time.strip().replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            return parsed.replace(tzinfo=_IST)
+        return parsed.astimezone(_IST)
+    except ValueError:
+        return datetime.now(_IST)
+
+
+def _clean_road_summary(raw: str, fallback: str = "Highway Corridor") -> str:
+    ascii_only = "".join(ch if 32 <= ord(ch) < 127 else " " for ch in raw)
+    collapsed = " ".join(ascii_only.split())
+    if not collapsed:
+        return fallback
+    return collapsed[:46].rstrip(" ,-/")
+
+
+def _prune_pareto_routes(routes: list[RouteOption], max_routes: int = 16) -> list[RouteOption]:
+    """Prune excess dominated routes when count exceeds cap while keeping diverse Pareto winners."""
+    if len(routes) <= max_routes:
+        return routes
+
+    fastest = min(routes, key=lambda r: (r.meat_min, r.cost.total_cost_inr))
+    cheapest = min(routes, key=lambda r: (r.cost.total_cost_inr, r.meat_min))
+    protected_ids: set[str] = {
+        fastest.id,
+        cheapest.id,
+        "ridecheap_direct",
+        "car_direct",
+        "car_fuel",
+        "carpool_blablacar",
+        "bus_direct",
+        "bus_alternate",
+        "express_train",
+        "metro_plus_train",
+        "domestic_flight",
+        "hub_b_sc",
+        "hub_b_mgbs",
+        "hub_b_myp",
+    }
+
+    by_mode: dict[str, list[RouteOption]] = {}
+    for route in routes:
+        by_mode.setdefault(route.primary_mode, []).append(route)
+    for mode_routes in by_mode.values():
+        protected_ids.add(min(mode_routes, key=lambda r: (r.meat_min, r.cost.total_cost_inr)).id)
+        protected_ids.add(min(mode_routes, key=lambda r: (r.cost.total_cost_inr, r.meat_min)).id)
+
+    kept: list[RouteOption] = []
+    for route in routes:
+        if route.id in protected_ids:
+            kept.append(route)
+            continue
+        same_mode = by_mode.get(route.primary_mode, [])
+        dominated = any(
+            other.id != route.id
+            and other.meat_min <= route.meat_min - 5.0
+            and other.cost.total_cost_inr <= route.cost.total_cost_inr
+            for other in same_mode
+        )
+        if not dominated:
+            kept.append(route)
+
+    if len(kept) <= max_routes:
+        return kept
+
+    guaranteed = [r for r in kept if r.id in protected_ids]
+    guaranteed_ids = {r.id for r in guaranteed}
+    rest = [r for r in kept if r.id not in guaranteed_ids]
+    rest.sort(key=lambda r: (r.meat_min, r.cost.total_cost_inr))
+    return guaranteed + rest[: max(0, max_routes - len(guaranteed))]
+
+
 def optimize_custom_places(
     req: OptimizeRequest,
     origin_node: StopNode,
@@ -502,7 +605,7 @@ def optimize_custom_places(
     live_flights: dict[tuple[str, str], list[LiveFlightOffer]] | None = None,
 ) -> OptimizeResponse:
     """Real-time multi-modal optimization between any two arbitrary places in India."""
-    base_dt = datetime.now(_IST)
+    base_dt = _parse_departure_dt(req.departure_time)
     direct_km = haversine_km(origin_node.lat, origin_node.lon, dest_node.lat, dest_node.lon)
     est_km = road_estimate_km(origin_node, dest_node)
     primary = (
@@ -530,6 +633,7 @@ def optimize_custom_places(
         source=primary.source,  # type: ignore[arg-type]
     )
 
+    road_summary = _clean_road_summary(primary.summary)
     within_urban = primary.distance_km <= _MAX_URBAN_RIDECHEAP_KM
     quotes = estimate_ridecheap_quotes(
         pickup=origin_node,
@@ -538,66 +642,97 @@ def optimize_custom_places(
         traffic_duration_min=primary.live_duration_min,
         luggage_mode=req.luggage_mode,
         night_safety=req.night_safety,
+        weather=weather,
+        toll_inr=primary.toll_inr,
+        depart_dt=base_dt,
     )
     groups = group_ridecheap_by_category(quotes)
     cheapest_ride = quotes[0]
 
+    env_notes: list[str] = []
+    if weather.precipitation_mm >= 1.0:
+        env_notes.append(f"Rain {weather.precipitation_mm:.1f}mm")
+    if weather.aqi is not None and weather.aqi >= 150:
+        env_notes.append(f"AQI {weather.aqi}")
+    if weather.elevation_gain_m >= 150.0:
+        env_notes.append(f"+{int(weather.elevation_gain_m)}m climb")
+    env_suffix = f" ({', '.join(env_notes)})" if env_notes else ""
+
     options: list[RouteOption] = []
     if within_urban:
-        options.append(
-            _make_direct_option(
-                "ridecheap_direct",
-                f"Direct {cheapest_ride.provider} ({primary.summary})",
-                "ridecheap",
-                "ridecheap_switch",
-                LegSpec(
-                    origin_node,
-                    dest_node,
-                    cheapest_ride.vehicle_type,
-                    f"{cheapest_ride.provider} ({primary.summary})",
-                    primary.distance_km,
-                    cheapest_ride.estimated_duration_min,
-                    delay_min,
-                    3.0,
-                    3,
-                    cheapest_ride.estimated_fare_inr,
-                    cheapest_ride.fare_band_inr,
-                    primary.points,
-                ),
-                primary_seg,
-                weather,
-                base_dt,
-                False,
-                f"Live {primary.source.replace('_', ' ')} path via {primary.summary}.",
-                ridecheap_quote=cheapest_ride,
-                quotes=quotes,
-                groups=groups,
-                drop_node=origin_node,
-            )
+        bike_exposure_min = 0.0
+        if cheapest_ride.vehicle_type == "bike_taxi":
+            if weather.precipitation_mm >= 5.0:
+                bike_exposure_min += 6.0
+            if weather.aqi is not None and weather.aqi >= 200:
+                bike_exposure_min += 4.0
+        bike_opt = _make_direct_option(
+            "ridecheap_direct",
+            f"Direct {cheapest_ride.provider} ({road_summary})",
+            "ridecheap",
+            "ridecheap_switch",
+            LegSpec(
+                origin_node,
+                dest_node,
+                cheapest_ride.vehicle_type,
+                f"{cheapest_ride.provider} ({road_summary})",
+                primary.distance_km,
+                cheapest_ride.estimated_duration_min,
+                delay_min,
+                3.0,
+                3,
+                cheapest_ride.estimated_fare_inr,
+                cheapest_ride.fare_band_inr,
+                primary.points,
+                primary.instructions,
+            ),
+            primary_seg,
+            weather,
+            base_dt,
+            False,
+            f"Live {primary.source.replace('_', ' ')} path via {road_summary}{env_suffix}.",
+            ridecheap_quote=cheapest_ride,
+            quotes=quotes,
+            groups=groups,
+            drop_node=origin_node,
         )
+        if bike_exposure_min > 0:
+            bike_opt = bike_opt.model_copy(
+                update={"meat_min": round(bike_opt.meat_min + bike_exposure_min, 1)}
+            )
+        options.append(bike_opt)
 
     is_bus_terminal_pair = (
         origin_node.id in graph.stops or origin_node.id.startswith("B_")
     ) and (dest_node.id in graph.stops or dest_node.id.startswith("B_"))
 
+    toll_note = (
+        f" Incl. ₹{int(round(primary.toll_inr))} highway tolls."
+        if primary.toll_inr > 0
+        else ""
+    )
+
     if primary.distance_km <= 80.0 or is_bus_terminal_pair:
         bus_fare, bus_mode = estimate_bus_fare(primary.distance_km)
         bus_dur = round(
-            primary.live_duration_min * (1.32 if primary.distance_km > 80 else 1.24), 1
+            primary.live_duration_min
+            * (1.32 if primary.distance_km > 80 else 1.24)
+            * _road_env_multiplier(weather, is_bus=True),
+            1,
         )
         bus_label = (
-            f"Intercity Bus ({primary.summary})"
+            f"Intercity Bus ({road_summary})"
             if primary.distance_km > 80
-            else f"Regional City Bus ({primary.summary})"
+            else f"Regional City Bus ({road_summary})"
         )
         bus_spread = max(5.0, round(bus_fare * 0.12)) if bus_fare >= 150 else 5.0
         options.append(
             _make_direct_option(
                 "bus_direct",
                 (
-                    f"Intercity Bus ({primary.summary})"
+                    f"Intercity Bus ({road_summary})"
                     if primary.distance_km > 80
-                    else f"City / State Bus ({primary.summary})"
+                    else f"City / State Bus ({road_summary})"
                 ),
                 "bus",
                 "direct_lateral",
@@ -614,12 +749,13 @@ def optimize_custom_places(
                     bus_fare,
                     (max(15.0, bus_fare - bus_spread), bus_fare + bus_spread),
                     primary.points,
+                    primary.instructions,
                 ),
                 primary_seg,
                 weather,
                 base_dt,
                 req.mahalakshmi_eligible,
-                f"Road-based public transit estimate along {primary.summary}.",
+                f"Road-based public transit estimate along {road_summary}.",
                 ridecheap_quote=cheapest_ride if within_urban else None,
                 quotes=quotes if within_urban else [],
                 groups=groups if within_urban else [],
@@ -627,24 +763,144 @@ def optimize_custom_places(
                 data_authenticity="Live Road + Tariff",
             )
         )
+
+    # Focused car/ride lineup: 1 Own Car + 1 BlaBlaCar Carpool + 1 Rapido/Cab Drive (no alt clutter)
+    if within_urban:
+        fuel_fare = float(round(max(25.0, primary.distance_km * 6.8 + primary.toll_inr)))
+        fuel_dur = round(
+            primary.live_duration_min * 1.02 * _road_env_multiplier(weather, is_bus=False),
+            1,
+        )
+        options.append(
+            _make_direct_option(
+                "car_fuel",
+                f"Own Car (Fuel + Tolls — {road_summary})",
+                "car",
+                "direct_lateral",
+                LegSpec(
+                    origin_node,
+                    dest_node,
+                    "car",
+                    f"Own Car Drive ({road_summary})",
+                    primary.distance_km,
+                    fuel_dur,
+                    delay_min,
+                    2.0,
+                    2,
+                    fuel_fare,
+                    (
+                        float(round(max(20.0, primary.distance_km * 6.0 + primary.toll_inr))),
+                        float(round(max(30.0, primary.distance_km * 7.8 + primary.toll_inr))),
+                    ),
+                    primary.points,
+                    primary.instructions,
+                ),
+                primary_seg,
+                weather,
+                base_dt,
+                False,
+                f"Own vehicle fuel + toll estimate along {road_summary}{env_suffix}{toll_note}",
+                data_authenticity="Live Road + Tariff",
+            )
+        )
     else:
-        # Honest private highway drive when origin/dest are arbitrary out-of-state places,
-        # instead of pretending a direct interstate sleeper bus runs between them.
-        car_fare = float(round(primary.distance_km * 10.5))
+        fuel_fare = float(round(primary.distance_km * 6.8 + primary.toll_inr))
+        fuel_dur = round(
+            primary.live_duration_min
+            * (1.08 if primary.distance_km > 150 else 1.02)
+            * _road_env_multiplier(weather, is_bus=False),
+            1,
+        )
+        options.append(
+            _make_direct_option(
+                "car_fuel",
+                f"Own Car (Fuel + Tolls — {road_summary})",
+                "car",
+                "direct_lateral",
+                LegSpec(
+                    origin_node,
+                    dest_node,
+                    "car",
+                    f"Own Car Drive ({road_summary})",
+                    primary.distance_km,
+                    fuel_dur,
+                    delay_min,
+                    2.0,
+                    2,
+                    fuel_fare,
+                    (
+                        float(round(primary.distance_km * 6.0 + primary.toll_inr)),
+                        float(round(primary.distance_km * 7.8 + primary.toll_inr)),
+                    ),
+                    primary.points,
+                    primary.instructions,
+                ),
+                primary_seg,
+                weather,
+                base_dt,
+                False,
+                f"Own vehicle fuel + toll estimate along {road_summary}{env_suffix}{toll_note}",
+                data_authenticity="Live Road + Tariff",
+            )
+        )
+        toll_share = round(primary.toll_inr / 3.0)
+        pool_fare = float(round(max(85.0, primary.distance_km * 2.3 + toll_share)))
+        pool_dur = round(
+            primary.live_duration_min
+            * (1.16 if primary.distance_km > 150 else 1.08)
+            * _road_env_multiplier(weather, is_bus=False),
+            1,
+        )
+        options.append(
+            _make_direct_option(
+                "carpool_blablacar",
+                f"BlaBlaCar Carpool ({road_summary})",
+                "car",
+                "split_lateral",
+                LegSpec(
+                    origin_node,
+                    dest_node,
+                    "carpool",
+                    f"BlaBlaCar Shared Seat ({road_summary})",
+                    primary.distance_km,
+                    pool_dur,
+                    delay_min,
+                    12.0,
+                    10,
+                    pool_fare,
+                    (
+                        float(round(max(70.0, primary.distance_km * 1.9 + toll_share))),
+                        float(round(max(110.0, primary.distance_km * 2.8 + toll_share))),
+                    ),
+                    primary.points,
+                    primary.instructions,
+                ),
+                primary_seg,
+                weather,
+                base_dt,
+                False,
+                f"Shared intercity carpool seat estimate along {road_summary}{env_suffix}",
+                data_authenticity="Live Road + Tariff",
+            )
+        )
+        car_fare = float(round(primary.distance_km * 10.5 + primary.toll_inr))
         car_dur = round(
-            primary.live_duration_min * (1.14 if primary.distance_km > 150 else 1.05), 1
+            primary.live_duration_min
+            * (1.14 if primary.distance_km > 150 else 1.05)
+            * _road_env_multiplier(weather, is_bus=False),
+            1,
         )
         options.append(
             _make_direct_option(
                 "car_direct",
-                f"Car / Cab Drive ({primary.summary})",
+                f"Car / Cab Drive · Rapido ({road_summary})",
                 "car",
                 "direct_lateral",
                 LegSpec(
                     origin_node,
                     dest_node,
                     "cab",
-                    f"Direct Highway Drive ({primary.summary})",
+                    f"Rapido / Intercity Cab ({road_summary})",
                     primary.distance_km,
                     car_dur,
                     delay_min,
@@ -652,18 +908,19 @@ def optimize_custom_places(
                     5,
                     car_fare,
                     (
-                        float(round(primary.distance_km * 9.0)),
-                        float(round(primary.distance_km * 12.0)),
+                        float(round(primary.distance_km * 9.0 + primary.toll_inr)),
+                        float(round(primary.distance_km * 12.0 + primary.toll_inr)),
                     ),
                     primary.points,
+                    primary.instructions,
                 ),
                 primary_seg,
                 weather,
                 base_dt,
                 False,
                 (
-                    f"Live {primary.source.replace('_', ' ')} highway drive "
-                    "(no confirmed direct bus between these exact points)."
+                    f"Live {primary.source.replace('_', ' ')} highway cab / Rapido"
+                    f"{env_suffix}{toll_note}"
                 ),
                 data_authenticity="Live Road + Tariff",
             )
@@ -702,10 +959,11 @@ def optimize_custom_places(
 
     if len(live_routes) >= 2 and (primary.distance_km <= 80.0 or is_bus_terminal_pair):
         alt = live_routes[1]
-        if alt.distance_km >= direct_km * 0.90:
+        alt_summary = _clean_road_summary(alt.summary, "Alternate Road")
+        if alt.distance_km >= direct_km * 0.90 and (
+            abs(alt.distance_km - primary.distance_km) >= 0.8 or alt_summary != road_summary
+        ):
             alt_delay = round(max(0.0, alt.live_duration_min - alt.static_duration_min), 1)
-            alt_fare, alt_mode = estimate_bus_fare(alt.distance_km)
-            alt_spread = max(5.0, round(alt_fare * 0.12)) if alt_fare >= 150 else 5.0
             alt_seg = SegmentState(
                 from_id=origin_node.id,
                 to_id=dest_node.id,
@@ -716,37 +974,46 @@ def optimize_custom_places(
                 geometry=alt.points,
                 source=alt.source,  # type: ignore[arg-type]
             )
+            alt_fare, alt_mode = estimate_bus_fare(alt.distance_km)
+            alt_spread = max(5.0, round(alt_fare * 0.12)) if alt_fare >= 150 else 5.0
             options.append(
                 _make_direct_option(
                     "bus_alternate",
-                    f"Alternate Road ({alt.summary})",
+                    f"Alternate Road ({alt_summary})",
                     "bus",
                     "split_lateral",
                     LegSpec(
                         origin_node,
                         dest_node,
                         alt_mode,
-                        f"Alternate Bus ({alt.summary})",
+                        f"Alternate Bus ({alt_summary})",
                         alt.distance_km,
-                        round(alt.live_duration_min * 1.2, 1),
+                        round(
+                            alt.live_duration_min
+                            * 1.2
+                            * _road_env_multiplier(weather, is_bus=True),
+                            1,
+                        ),
                         alt_delay,
                         6.0,
                         6,
                         alt_fare,
                         (max(15.0, alt_fare - alt_spread), alt_fare + alt_spread),
                         alt.points,
+                        alt.instructions,
                     ),
                     alt_seg,
                     weather,
                     base_dt,
                     req.mahalakshmi_eligible,
-                    f"Alternate live road corridor via {alt.summary}.",
+                    f"Alternate live road corridor via {alt_summary}.",
                 )
             )
 
     valid_options = [o for o in options if route_passes_distance_guard(o, origin_node, dest_node)]
     if not valid_options:
         valid_options = options
+    valid_options = _prune_pareto_routes(valid_options, max_routes=16)
 
     slowest = max(valid_options, key=lambda o: o.meat_min)
     updated = [
@@ -786,7 +1053,14 @@ def optimize_custom_places(
     note = (
         "Road times use Google Routes TRAFFIC_AWARE."
         if primary.source == "google_routes_live"
-        else "Road times use live OSRM; Rail/Air/Ship/Metro use regional schedule & tariff bands."
+        else (
+            "Road times use Amazon Location Service (geo-routes); Rail/Air use open timetables."
+            if primary.source == "aws_location_routes"
+            else (
+                "Road times use live OSRM; Rail/Air/Ship/Metro use open timetables "
+                "& tariff bands."
+            )
+        )
     )
 
     return OptimizeResponse(
@@ -824,7 +1098,7 @@ def optimize_corridor(
     seg_map, edge_map = _build_bidirectional_maps(graph, segments)
     origin_node = graph.stops.get(req.origin_id, graph.stops["GDK"])
     dest_node = graph.stops.get(req.destination_id, graph.stops["GDM"])
-    base_dt = datetime.now(_IST)
+    base_dt = _parse_departure_dt(req.departure_time)
 
     is_inbound_regional = origin_node.id in {"GDK", "SHMP"} and dest_node.id not in {
         "GDK",
@@ -835,6 +1109,7 @@ def optimize_corridor(
     bus_paths = _find_bus_paths(origin_node.id, dest_node.id, edge_map)
     built_bus_options: list[RouteOption] = []
 
+    bus_env_mult = _road_env_multiplier(weather, is_bus=True)
     for idx, path in enumerate(bus_paths):
         if len(path) < 2:
             continue
@@ -847,12 +1122,13 @@ def optimize_corridor(
             mahalakshmi_eligible=req.mahalakshmi_eligible,
             trunk_ticket_paid=effective_trunk_paid,
             base_dt=base_dt,
+            weather=weather,
         )
         transfer_count = max(1, sum(1 for h in hops[1:] if h.wait_min > 0))
         expected_dur = round(hops[-1].arrive_offset_min, 1)
         p_catch = compute_catch_probability(strategy, legs, weather, transfer_count=transfer_count)
         meat = compute_meat_min(
-            sum(s.effective_duration_min for s in legs),
+            sum(round(s.effective_duration_min * bus_env_mult, 1) for s in legs),
             p_catch,
             transfer_count=transfer_count,
             strategy=strategy,
@@ -861,9 +1137,7 @@ def optimize_corridor(
             effective_trunk_paid, cost_legs, req.mahalakshmi_eligible, onward_bands
         )
 
-        rc_leg_info = _pick_urban_ridecheap_leg(
-            path, seg_map, graph, req.simulated_traffic_delay_min
-        )
+        rc_leg_info = _pick_urban_ridecheap_leg(path, seg_map, graph)
         drop_quotes: list[RideCheapQuote] = []
         drop_groups = []
         drop_stop: StopNode | None = None
@@ -877,6 +1151,8 @@ def optimize_corridor(
                 traffic_duration_min=rc_seg.effective_duration_min,
                 luggage_mode=req.luggage_mode,
                 night_safety=req.night_safety,
+                weather=weather,
+                depart_dt=base_dt,
             )
             drop_groups = group_ridecheap_by_category(drop_quotes)
 
@@ -925,12 +1201,10 @@ def optimize_corridor(
         (o for o in built_bus_options if o.strategy == "direct_lateral"),
         built_bus_options[0],
     )
-    rc_candidate = _pick_urban_ridecheap_leg(
-        direct_bus.stops, seg_map, graph, req.simulated_traffic_delay_min
-    )
+    rc_candidate = _pick_urban_ridecheap_leg(direct_bus.stops, seg_map, graph)
     if rc_candidate is None:
         rc_from, rc_to = origin_node, dest_node
-        rc_seg = _direct_pair_segment(rc_from, rc_to, seg_map, req.simulated_traffic_delay_min)
+        rc_seg = _direct_pair_segment(rc_from, rc_to, seg_map)
         rc_path = [origin_node.id, dest_node.id]
         rc_leg_idx = 0
     else:
@@ -944,6 +1218,8 @@ def optimize_corridor(
         traffic_duration_min=rc_seg.effective_duration_min,
         luggage_mode=req.luggage_mode,
         night_safety=req.night_safety,
+        weather=weather,
+        depart_dt=base_dt,
     )
     ridecheap_groups = group_ridecheap_by_category(ridecheap_options)
     cheapest_ride = ridecheap_options[0]
@@ -958,12 +1234,13 @@ def optimize_corridor(
             mahalakshmi_eligible=req.mahalakshmi_eligible,
             trunk_ticket_paid=effective_trunk_paid,
             base_dt=base_dt,
+            weather=weather,
             ridecheap_leg_index=rc_leg_idx,
             ridecheap_quote=cheapest_ride,
         )
         rc_raw_dur = (
             sum(
-                s.effective_duration_min
+                round(s.effective_duration_min * bus_env_mult, 1)
                 for i, s in enumerate(rc_legs)
                 if i != rc_leg_idx
             )
@@ -983,7 +1260,7 @@ def optimize_corridor(
             else (
                 f"{rc_from.name.split(' ')[0]} Drop + {cheapest_ride.provider}"
                 if rc_leg_idx == len(rc_path) - 2
-                else f"{cheapest_ride.provider} to {rc_to.name.split(' ')[0]} + Trunk Bus"
+                else f"{cheapest_ride.provider} to {rc_to.name.split(' ')[0]} + Highway Bus"
             )
         )
         rc_opt = RouteOption(

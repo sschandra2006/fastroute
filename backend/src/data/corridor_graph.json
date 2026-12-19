@@ -15,7 +15,7 @@
       "lat": 18.7485,
       "lon": 79.5125,
       "role": "origin",
-      "modes": ["TGSRTC Regional Trunk"],
+      "modes": ["TGSRTC Regional Bus"],
       "is_official_gtfs": false
     },
     {
@@ -24,7 +24,7 @@
       "lat": 17.5936,
       "lon": 78.5720,
       "role": "trunk_stop",
-      "modes": ["TGSRTC Regional Trunk", "TGSRTC City"],
+      "modes": ["TGSRTC Regional Bus", "TGSRTC City"],
       "is_official_gtfs": true
     },
     {
@@ -33,7 +33,7 @@
       "lat": 17.5015,
       "lon": 78.5048,
       "role": "transfer_hub",
-      "modes": ["TGSRTC Regional Trunk", "TGSRTC 24S/273", "MMTS Alwal", "RideCheap"],
+      "modes": ["TGSRTC Regional Bus", "TGSRTC 24S/273", "MMTS Alwal", "RideCheap"],
       "is_official_gtfs": true
     },
     {
@@ -51,7 +51,7 @@
       "lat": 17.4483,
       "lon": 78.4983,
       "role": "transfer_hub",
-      "modes": ["TGSRTC Regional Trunk", "HMRL Metro JBS", "TGSRTC City", "MMTS"],
+      "modes": ["TGSRTC Regional Bus", "HMRL Metro JBS", "TGSRTC City", "MMTS"],
       "is_official_gtfs": true
     },
     {
@@ -79,7 +79,7 @@
       "to_id": "ALWL",
       "distance_km": 14.2,
       "base_duration_min": 24.0,
-      "route_label": "TGSRTC Trunk Approach",
+      "route_label": "TGSRTC Bus Approach",
       "service_type": "trunk",
       "fare_inr": 40
     },
@@ -88,7 +88,7 @@
       "to_id": "SEC",
       "distance_km": 8.4,
       "base_duration_min": 18.0,
-      "route_label": "Trunk continuation via Tirumalagiri / JBS",
+      "route_label": "Bus continuation via Tirumalagiri / JBS",
       "service_type": "trunk",
       "fare_inr": 25
     },

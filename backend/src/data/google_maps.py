@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from dataclasses import dataclass
 
 import httpx
 
 from config import Settings
+from data.aws_services import ddb_cache_get, ddb_cache_put
 from data.gtfs_loader import CorridorGraph
 from data.multimodal_hubs import dist_km
 from models import PlacePoint
@@ -57,6 +59,8 @@ class LiveRoadRoute:
     source: str
     transit_steps: tuple[LiveTransitStep, ...] = ()
     fare_inr: float = 0.0
+    toll_inr: float = 0.0
+    instructions: tuple[str, ...] = ()
 
 
 def decode_polyline(encoded: str) -> list[tuple[float, float]]:
@@ -124,7 +128,9 @@ async def fetch_google_routes(
         if travel_mode == "TRANSIT"
         else (
             "routes.duration,routes.staticDuration,routes.distanceMeters,"
-            "routes.polyline.encodedPolyline,routes.description"
+            "routes.polyline.encodedPolyline,routes.description,"
+            "routes.travelAdvisory.tollInfo,"
+            "routes.legs.steps.navigationInstruction,routes.legs.steps.distanceMeters"
         )
     )
     headers = {
@@ -140,6 +146,9 @@ async def fetch_google_routes(
     }
     if travel_mode == "DRIVE":
         body["routingPreference"] = "TRAFFIC_AWARE"
+        body["computeAlternativeRoutes"] = alternatives
+        body["extraComputations"] = ["TOLLS"]
+    elif travel_mode == "TRANSIT":
         body["computeAlternativeRoutes"] = alternatives
 
     try:
@@ -190,12 +199,38 @@ async def fetch_google_routes(
                                     points=s_pts or pts,
                                 )
                             )
-            fare_raw = (route.get("travelAdvisory") or {}).get("transitFare") or {}
+            advisory = route.get("travelAdvisory") or {}
+            fare_raw = advisory.get("transitFare") or {}
             fare_inr = (
                 float(fare_raw.get("units") or 0.0)
                 if fare_raw.get("currencyCode") == "INR"
                 else 0.0
             )
+            toll_inr = 0.0
+            for price in (advisory.get("tollInfo") or {}).get("estimatedPrice", []):
+                if price.get("currencyCode") == "INR":
+                    toll_inr += float(price.get("units") or 0.0) + (
+                        float(price.get("nanos") or 0.0) / 1e9
+                    )
+            instructions: list[str] = []
+            if travel_mode == "DRIVE":
+                for leg in route.get("legs", []):
+                    for step in leg.get("steps", []):
+                        nav = (step.get("navigationInstruction") or {}).get("instructions")
+                        if nav:
+                            s_m = float(step.get("distanceMeters") or 0)
+                            dist_lbl = (
+                                f" ({round(s_m / 1000.0, 1)} km)"
+                                if s_m >= 1000
+                                else (f" ({int(s_m)} m)" if s_m > 0 else "")
+                            )
+                            instructions.append(f"{str(nav).strip()}{dist_lbl}")
+            raw_desc = str(route.get("description") or f"Google {travel_mode.title()} {idx + 1}")
+            clean_desc = " ".join(
+                "".join(ch if 32 <= ord(ch) < 127 else " " for ch in raw_desc).split()
+            )
+            if not clean_desc:
+                clean_desc = f"Google {travel_mode.title()} {idx + 1}"
             if dist_km > 0 and live_min > 0 and len(pts) >= 2:
                 results.append(
                     LiveRoadRoute(
@@ -203,14 +238,14 @@ async def fetch_google_routes(
                         live_duration_min=live_min,
                         static_duration_min=static_min,
                         points=pts,
-                        summary=str(
-                            route.get("description") or f"Google {travel_mode.title()} {idx + 1}"
-                        ),
+                        summary=clean_desc[:64],
                         source="google_transit_live"
                         if travel_mode == "TRANSIT"
                         else "google_routes_live",
                         transit_steps=tuple(transit_steps),
-                        fare_inr=fare_inr,
+                        fare_inr=round(fare_inr, 2),
+                        toll_inr=round(toll_inr, 2),
+                        instructions=tuple(instructions[:18]),
                     )
                 )
         return results
@@ -222,10 +257,17 @@ async def search_places(
     query: str,
     graph: CorridorGraph,
     settings: Settings,
+    bias_lat: float = 17.48,
+    bias_lon: float = 78.48,
 ) -> tuple[str, list[PlacePoint]]:
-    """Search matching corridor stops plus Google Places API / OSM Nominatim results."""
+    """Search matching corridor stops plus Google Places API / AWS / OSM Nominatim results."""
     cleaned = query.strip()
     norm = cleaned.lower()
+    cache_key = (
+        norm
+        if abs(bias_lat - 17.48) < 0.01 and abs(bias_lon - 78.48) < 0.01
+        else f"{norm}@{round(bias_lat, 1)},{round(bias_lon, 1)}"
+    )
 
     # Instant matching corridor stops
     local_matches = [
@@ -243,53 +285,79 @@ async def search_places(
         return "corridor_stops", local_matches
 
     now = time.time()
-    cached = _PLACE_CACHE.get(norm)
+    cached = _PLACE_CACHE.get(cache_key)
     if cached and cached[0] > now:
         return cached[1]
+
+    ddb_hit = await asyncio.to_thread(ddb_cache_get, f"place:{cache_key}", settings)
+    if ddb_hit is not None:
+        try:
+            ddb_places = [PlacePoint(**p) for p in ddb_hit.get("results", [])]
+            ddb_res = (str(ddb_hit.get("provider") or "dynamodb_cache"), ddb_places)
+            _PLACE_CACHE[cache_key] = (now + settings.cache_ttl_seconds, ddb_res)
+            return ddb_res
+        except (TypeError, ValueError):
+            pass
 
     remote_results: list[PlacePoint] = []
     provider = "corridor_stops"
 
-    async with httpx.AsyncClient(timeout=settings.http_timeout_seconds) as client:
-        if settings.google_maps_api_key:
-            try:
-                resp = await client.post(
-                    "https://places.googleapis.com/v1/places:searchText",
-                    headers={
-                        "Content-Type": "application/json",
-                        "X-Goog-Api-Key": settings.google_maps_api_key,
-                        "X-Goog-FieldMask": (
-                            "places.displayName,places.formattedAddress,places.location"
-                        ),
-                    },
-                    json={
-                        "textQuery": cleaned,
-                        "locationBias": {
-                            "circle": {
-                                "center": {"latitude": 17.48, "longitude": 78.48},
-                                "radius": 50000.0,
-                            }
+    async with httpx.AsyncClient(timeout=max(6.5, settings.http_timeout_seconds)) as client:
+        order = (
+            ("aws", "google")
+            if settings.routing_provider_priority == "aws"
+            else ("google", "aws")
+        )
+        for p_name in order:
+            if remote_results:
+                break
+            if p_name == "google" and settings.google_maps_api_key:
+                try:
+                    resp = await client.post(
+                        "https://places.googleapis.com/v1/places:searchText",
+                        headers={
+                            "Content-Type": "application/json",
+                            "X-Goog-Api-Key": settings.google_maps_api_key,
+                            "X-Goog-FieldMask": (
+                                "places.displayName,places.formattedAddress,places.location"
+                            ),
                         },
-                        "maxResultCount": 5,
-                    },
-                )
-                resp.raise_for_status()
-                for place in resp.json().get("places", []):
-                    loc = place.get("location", {})
-                    if "latitude" in loc and "longitude" in loc:
-                        remote_results.append(
-                            PlacePoint(
-                                id="CUSTOM",
-                                name=str(place.get("displayName", {}).get("text", cleaned)),
-                                lat=round(float(loc["latitude"]), 5),
-                                lon=round(float(loc["longitude"]), 5),
-                                address=str(place.get("formattedAddress", "")),
+                        json={
+                            "textQuery": cleaned,
+                            "locationBias": {
+                                "circle": {
+                                    "center": {"latitude": bias_lat, "longitude": bias_lon},
+                                    "radius": 50000.0,
+                                }
+                            },
+                            "maxResultCount": 5,
+                        },
+                    )
+                    resp.raise_for_status()
+                    for place in resp.json().get("places", []):
+                        loc = place.get("location", {})
+                        if "latitude" in loc and "longitude" in loc:
+                            remote_results.append(
+                                PlacePoint(
+                                    id="CUSTOM",
+                                    name=str(place.get("displayName", {}).get("text", cleaned)),
+                                    lat=round(float(loc["latitude"]), 5),
+                                    lon=round(float(loc["longitude"]), 5),
+                                    address=str(place.get("formattedAddress", "")),
+                                )
                             )
-                        )
+                    if remote_results:
+                        provider = "google_places"
+                except (httpx.HTTPError, KeyError, TypeError, ValueError):
+                    remote_results = []
+            elif p_name == "aws" and settings.aws_use_location:
+                from data.aws_location import search_aws_places
+
+                remote_results = await search_aws_places(
+                    cleaned, settings, bias_lat=bias_lat, bias_lon=bias_lon
+                )
                 if remote_results:
-                    provider = "google_places"
-            except (httpx.HTTPError, KeyError, TypeError, ValueError):
-                remote_results = []
+                    provider = "aws_location_places"
 
         if not remote_results:
             remote_results, provider = await _search_photon(client, cleaned)
@@ -298,7 +366,16 @@ async def search_places(
             remote_results, provider = await _search_nominatim(client, cleaned)
 
     merged = local_matches + remote_results
-    _PLACE_CACHE[norm] = (now + settings.cache_ttl_seconds, (provider, merged))
+    if merged:
+        _PLACE_CACHE[cache_key] = (now + settings.cache_ttl_seconds, (provider, merged))
+    if remote_results:
+        await asyncio.to_thread(
+            ddb_cache_put,
+            f"place:{cache_key}",
+            {"provider": provider, "results": [p.model_dump() for p in merged]},
+            settings.cache_ttl_seconds,
+            settings,
+        )
     return provider, merged
 
 

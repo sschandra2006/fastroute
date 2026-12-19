@@ -25,6 +25,35 @@ test.describe("Fast Route End-to-End Suite", () => {
     await expect(page.getByText("Quickest")).toBeVisible({ timeout: 12000 });
     await expect(page.getByText("/min saved")).toHaveCount(0);
 
+    // Pop-up departure calendar opens with Date (min=today), Time textbox, and AM/PM toggle
+    await page.getByRole("button", { name: "Choose departure time" }).click();
+    const departDialog = page.getByRole("dialog", { name: "Departure time" });
+    await expect(departDialog.getByText("Plan Departure")).toBeVisible();
+    const dateInput = departDialog.locator("#depart-date-input");
+    await expect(dateInput).toHaveAttribute("min", /^\d{4}-\d{2}-\d{2}$/);
+    const timeInput = departDialog.locator("#depart-time-input");
+    await timeInput.fill("09:15");
+    await departDialog.getByRole("group", { name: "AM or PM" }).getByRole("button", { name: "PM" }).click();
+    const tomorrow = new Date(Date.now() + 86400000);
+    const tomorrowIso = `${tomorrow.getFullYear()}-${String(tomorrow.getMonth() + 1).padStart(2, "0")}-${String(tomorrow.getDate()).padStart(2, "0")}`;
+    await dateInput.fill(tomorrowIso);
+    const departResp = page.waitForResponse(
+      (res) =>
+        res.url().includes("/api/optimize") &&
+        res.status() === 200 &&
+        (res.request().postData()?.includes(`${tomorrowIso}T21:15`) ?? false),
+    );
+    await departDialog.getByRole("button", { name: "Apply" }).click();
+    await departResp;
+    await expect(departDialog).toHaveCount(0);
+    await page.getByRole("button", { name: "Choose departure time" }).click();
+    const leaveNowResp = page.waitForResponse(
+      (res) => res.url().includes("/api/optimize") && res.status() === 200,
+    );
+    await page.getByRole("dialog", { name: "Departure time" }).getByRole("button", { name: "Reset to Now" }).click();
+    await leaveNowResp;
+    await expect(page.getByRole("button", { name: /Usual Bus via Secunderabad/ })).toBeVisible();
+
     // Clicking a route opens Pop-Out Modal
     await page.getByRole("button", { name: /Alwal Direct Lateral/ }).click();
     const dialog = page.getByRole("dialog", { name: /Alwal Direct Lateral/ });
@@ -52,10 +81,12 @@ test.describe("Fast Route End-to-End Suite", () => {
     const fromInput = page.locator("#from-input");
     await fromInput.click();
     await fromInput.fill("Hitech City Hyderabad");
-    await expect(page.getByRole("button", { name: /Hitech City/i }).first()).toBeVisible({
+    await expect(
+      page.getByRole("button", { name: /HITE?C\s*City|Hitech\s*City/i }).first(),
+    ).toBeVisible({
       timeout: 10000,
     });
-    await page.getByRole("button", { name: /Hitech City/i }).first().click();
+    await page.getByRole("button", { name: /HITE?C\s*City|Hitech\s*City/i }).first().click();
 
     const toInput = page.locator("#to-input");
     await toInput.click();
@@ -91,10 +122,10 @@ test.describe("Fast Route End-to-End Suite", () => {
     await page.getByRole("button", { name: /Deshnok/i }).first().click();
     await deshnokResp;
 
-    await expect(page.getByRole("button", { name: /Flight \(HYD/ })).toBeVisible({
+    await expect(page.getByRole("button", { name: /Flight.*\(HYD/ }).first()).toBeVisible({
       timeout: 10000,
     });
-    await expect(page.getByRole("button", { name: /Express Train/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Express Train/ }).first()).toBeVisible();
     await expect(page.getByRole("button", { name: /Car \/ Cab Drive/ })).toBeVisible();
     await expect(page.getByText("₹425–₹450")).toHaveCount(0);
 
@@ -118,16 +149,18 @@ test.describe("Fast Route End-to-End Suite", () => {
     // 1. Query an urban origin first (populates road leg cache near MYP/SC/MGBS)
     await fromInput.click();
     await fromInput.fill("Hitech City Hyderabad");
-    await expect(page.getByRole("button", { name: /Hitech City/i }).first()).toBeVisible({
+    await expect(
+      page.getByRole("button", { name: /HITE?C\s*City|Hitech\s*City/i }).first(),
+    ).toBeVisible({
       timeout: 15000,
     });
     const urbanResp = page.waitForResponse(
       (res) =>
         res.url().includes("/api/optimize") &&
         res.status() === 200 &&
-        (res.request().postData()?.includes("Hitech City") ?? false),
+        /HITEC|Hitech/i.test(res.request().postData() ?? ""),
     );
-    await page.getByRole("button", { name: /Hitech City/i }).first().click();
+    await page.getByRole("button", { name: /HITE?C\s*City|Hitech\s*City/i }).first().click();
     await urbanResp;
 
     // 2. Switch to Bhadradri Kothagudem -> Gandimaisamma (~285 km) and verify zero 5.85 km / 38m bug
@@ -157,7 +190,7 @@ test.describe("Fast Route End-to-End Suite", () => {
     });
     await expect(page.getByRole("button", { name: /Via MGBS \+ Hyderabad Metro/ })).toBeVisible();
     await expect(page.getByRole("button", { name: /Via Miyapur/ })).toBeVisible();
-    await expect(page.getByRole("button", { name: /Express Train/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Express Train/ }).first()).toBeVisible();
 
     await page.getByRole("button", { name: /Via Miyapur/ }).click();
     const mypDialog = page.getByRole("dialog", { name: /Via Miyapur/ });
@@ -206,8 +239,10 @@ test.describe("Fast Route End-to-End Suite", () => {
 
     await expect(page.getByText(/Fastest:/)).toBeVisible({ timeout: 15000 });
     await expect(page.getByText(/Cheapest:/)).toBeVisible();
-    await expect(page.getByRole("button", { name: /Flight \(.*PNY/ })).toBeVisible();
-    await expect(page.getByRole("button", { name: /Flight \+ Express \(.*MAA/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Flight.*\(.*PNY/ }).first()).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: /Flight.*\+ Express \(.*MAA/ }).first(),
+    ).toBeVisible();
     await expect(page.getByRole("button", { name: /Express Train \(.*PDY/ })).toBeVisible();
     await expect(page.getByRole("button", { name: /Train \+ Bus via/ })).toBeVisible();
     await expect(page.getByRole("button", { name: /Via Kilambakkam KCBT/ })).toBeVisible();
@@ -236,10 +271,15 @@ test.describe("Fast Route End-to-End Suite", () => {
     await toInput.press("Enter");
     await jlgResp;
 
-    await expect(page.getByRole("button", { name: /Flight \(JLG/ })).toBeVisible({ timeout: 15000 });
-    await expect(page.getByRole("button", { name: /Express Train \(JL/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Flight.*\(JLG/ }).first()).toBeVisible({
+      timeout: 15000,
+    });
+    await expect(page.getByRole("button", { name: /Express Train \(JL/ }).first()).toBeVisible();
     await expect(page.getByRole("button", { name: /Via Secunderabad/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Own Car \(Fuel \+ Tolls/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /BlaBlaCar Carpool/ })).toBeVisible();
     await expect(page.getByRole("button", { name: /Car \/ Cab Drive/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Alternate Highway/ })).toHaveCount(0);
     await expect(page.getByRole("button", { name: /Interstate Bus \(Road Route/ })).toHaveCount(0);
     await expect(page.getByRole("button", { name: /Via Miyapur/ })).toHaveCount(0);
 
@@ -273,5 +313,79 @@ test.describe("Fast Route End-to-End Suite", () => {
     );
     expect(overflow).toBe(false);
     await context.close();
+  });
+
+  test("swapping From and To preserves realistic trunk fares and Fastest/Cheapest ranking", async ({
+    page,
+  }) => {
+    test.setTimeout(45000);
+    const errors: string[] = [];
+    page.on("pageerror", (err) => errors.push(err.message));
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/");
+    await expect(page.getByText("Quickest")).toBeVisible({ timeout: 12000 });
+
+    const swapBtn = page.getByRole("button", { name: "Swap From and To" });
+    const swapResp = page.waitForResponse(
+      (res) => res.url().includes("/api/optimize") && res.status() === 200,
+    );
+    await swapBtn.click();
+    await swapResp;
+
+    await expect(page.locator("#from-input")).toHaveValue(/Gandimaisamma/);
+    await expect(page.locator("#to-input")).toHaveValue(/Godavarikhani/);
+    await expect(page.getByText("Quickest")).toBeVisible();
+    await expect(page.getByRole("button", { name: /Cheapest: ₹(4|5)\d{2}/ })).toBeVisible();
+    expect(errors).toEqual([]);
+  });
+
+  test("shows Coastal Ferry/Ship, Train, and Flight options for Mumbai to Goa", async ({
+    page,
+  }) => {
+    test.setTimeout(60000);
+    const errors: string[] = [];
+    page.on("pageerror", (err) => errors.push(err.message));
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/");
+    await expect(page.getByText("Quickest")).toBeVisible({ timeout: 12000 });
+
+    const fromInput = page.locator("#from-input");
+    await fromInput.click();
+    await fromInput.fill("Mumbai");
+    await expect(page.getByRole("button", { name: /Mumbai/i }).first()).toBeVisible({
+      timeout: 15000,
+    });
+    await page.getByRole("button", { name: /Mumbai/i }).first().click();
+
+    const toInput = page.locator("#to-input");
+    await toInput.click();
+    await toInput.fill("Goa");
+    await expect(page.getByRole("button", { name: /Goa/i }).first()).toBeVisible({
+      timeout: 15000,
+    });
+    const coastalResp = page.waitForResponse(
+      (res) =>
+        res.url().includes("/api/optimize") &&
+        res.status() === 200 &&
+        (res.request().postData()?.includes("Goa") ?? false),
+    );
+    await page.getByRole("button", { name: /Goa/i }).first().click();
+    await coastalResp;
+
+    await expect(page.getByRole("button", { name: /Flight.*\(BOM/ }).first()).toBeVisible({
+      timeout: 10000,
+    });
+    await expect(page.getByRole("button", { name: /Express Train/ }).first()).toBeVisible();
+    await expect(page.getByRole("button", { name: /Ferry \/ Ship/ })).toBeVisible();
+
+    await page.getByRole("tab", { name: "Train" }).click();
+    await expect(page.getByRole("button", { name: /Express Train/ }).first()).toBeVisible();
+    await page.getByRole("tab", { name: "All" }).click();
+
+    await expect(page.getByRole("button", { name: "Pin From" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Pin To" })).toBeVisible();
+    expect(errors).toEqual([]);
   });
 });

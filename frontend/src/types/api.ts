@@ -30,9 +30,9 @@ export interface SegmentState {
   effective_duration_min: number;
   source:
     | "google_routes_live"
+    | "aws_location_routes"
     | "tomtom_live"
     | "osrm_road_live"
-    | "simulated"
     | "baseline_fallback";
 }
 
@@ -43,7 +43,16 @@ export interface WeatherSnapshot {
   wind_speed_kmh: number;
   visibility_m: number;
   fog_risk: "clear" | "haze" | "moderate_fog" | "dense_fog";
-  source: "open_meteo" | "simulated" | "baseline_fallback";
+  precipitation_mm?: number;
+  condition?: string;
+  aqi?: number | null;
+  elevation_origin_m?: number | null;
+  elevation_dest_m?: number | null;
+  elevation_gain_m?: number;
+  terrain_grade_pct?: number;
+  air_quality_source?: string | null;
+  elevation_source?: string | null;
+  source: "google_weather" | "open_meteo" | "baseline_fallback";
 }
 
 export interface CostItem {
@@ -121,6 +130,7 @@ export interface RouteHop {
   fare_inr: number;
   mahalakshmi_waived: boolean;
   geometry: [number, number][];
+  instructions?: string[];
 }
 
 export type PrimaryMode =
@@ -196,6 +206,7 @@ export interface OptimizeRequest {
   max_extra_budget: number;
   luggage_mode: boolean;
   night_safety: boolean;
+  departure_time?: string | null;
 }
 
 export interface OptimizeResponse {

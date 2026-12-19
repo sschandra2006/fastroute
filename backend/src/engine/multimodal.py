@@ -59,6 +59,7 @@ class LegSpec:
     fare_inr: float
     fare_band: tuple[float, float]
     points: list[tuple[float, float]]
+    instructions: tuple[str, ...] = ()
 
 
 def road_estimate_km(a: StopNode, b: StopNode) -> float:
@@ -216,6 +217,7 @@ def assemble_hop_chain(
                 fare_inr=0.0 if waived else leg.fare_inr,
                 mahalakshmi_waived=waived,
                 geometry=leg.points,
+                instructions=list(leg.instructions),
             )
         )
         cost_legs.append((leg.label, leg.fare_inr, leg.mode))
@@ -248,10 +250,33 @@ def _feeder_leg(
     luggage_mode: bool,
     night_safety: bool,
     road_legs: LegLookup,
+    weather: WeatherSnapshot | None = None,
+    depart_dt: datetime | None = None,
 ) -> tuple[LegSpec, list[RideCheapQuote]] | None:
     d_km, dur_road, delay, pts = lookup_leg_metrics(a, b, road_legs, bus_factor=1.0)
-    if d_km < 1.2:
+    if d_km < 0.15:
         return None
+    if d_km < 1.2:
+        walk_min = round(max(2.5, (d_km / 4.8) * 60.0), 1)
+        walk_m = max(150, int(round(d_km * 1000)))
+        return (
+            LegSpec(
+                from_node=a,
+                to_node=b,
+                mode="walk",
+                label=f"Walk {label_suffix}",
+                distance_km=d_km,
+                duration_min=walk_min,
+                delay_min=0.0,
+                wait_min=0.0,
+                wait_pad_high=2,
+                fare_inr=0.0,
+                fare_band=(0.0, 0.0),
+                points=pts,
+                instructions=(f"Walk {walk_m} m toward {b.name}",),
+            ),
+            [],
+        )
     if d_km > 40.0:
         bus_fare, bus_mode = estimate_bus_fare(d_km)
         bus_dur = round(max(dur_road * 1.15, d_km * 1.35), 1)
@@ -274,7 +299,14 @@ def _feeder_leg(
             [],
         )
     quotes = estimate_ridecheap_quotes(
-        a, b, d_km, dur_road, luggage_mode=luggage_mode, night_safety=night_safety
+        a,
+        b,
+        d_km,
+        dur_road,
+        luggage_mode=luggage_mode,
+        night_safety=night_safety,
+        weather=weather,
+        depart_dt=depart_dt,
     )
     q = quotes[0]
     return (
@@ -294,6 +326,38 @@ def _feeder_leg(
         ),
         quotes,
     )
+
+
+def _metro_corridor_polyline(
+    hub_a: TransitHub,
+    hub_b: TransitHub,
+    metro_hubs: tuple[TransitHub, ...],
+) -> list[tuple[float, float]]:
+    """Thread intermediate Metro stations along the corridor for crisp track geometry."""
+    d_total = max(0.5, dist_km(hub_a.lat, hub_a.lon, hub_b.lat, hub_b.lon))
+    mids: list[tuple[float, tuple[float, float]]] = []
+    for st in metro_hubs:
+        if st.id in {hub_a.id, hub_b.id}:
+            continue
+        da = dist_km(hub_a.lat, hub_a.lon, st.lat, st.lon)
+        db = dist_km(st.lat, st.lon, hub_b.lat, hub_b.lon)
+        if da + db <= d_total * 1.12 and da > 0.3 and db > 0.3:
+            mids.append((da, (st.lat, st.lon)))
+    mids.sort(key=lambda item: item[0])
+    if not mids:
+        return arc_points(hub_a.lat, hub_a.lon, hub_b.lat, hub_b.lon, 18)
+    return [(hub_a.lat, hub_a.lon), *[pt for _, pt in mids], (hub_b.lat, hub_b.lon)]
+
+
+def _estimate_train_fare_band(rail_km: float, train_type: str = "") -> tuple[float, float]:
+    tp = train_type.strip().upper()
+    if tp in {"VB", "RAJ", "SHT", "DRNT"}:
+        low_r = round(max(320.0, rail_km * 1.30))
+        high_r = round(max(low_r + 220.0, rail_km * 2.15))
+        return float(low_r), float(high_r)
+    low_r = round(max(95.0, rail_km * 0.45))
+    high_r = round(max(low_r + 120.0, rail_km * 1.45))
+    return float(low_r), float(high_r)
 
 
 def _build_hub_chain_option(
@@ -324,6 +388,7 @@ def _build_hub_chain_option(
         "Live Road + Tariff",
         "Hub-Anchored Estimate",
     ] = "Hub-Anchored Estimate",
+    weather: WeatherSnapshot | None = None,
 ) -> tuple[RouteOption, list[StopNode]]:
     node_a, node_b = hub_to_stop(hub_a), hub_to_stop(hub_b)
     legs: list[LegSpec] = []
@@ -331,7 +396,15 @@ def _build_hub_chain_option(
     last_quotes: list[RideCheapQuote] = []
 
     first = _feeder_leg(
-        origin_node, node_a, f"to {hub_a.code}", 4.0, req.luggage_mode, req.night_safety, road_legs
+        origin_node,
+        node_a,
+        f"to {hub_a.code}",
+        4.0,
+        req.luggage_mode,
+        req.night_safety,
+        road_legs,
+        weather=weather,
+        depart_dt=base_dt,
     )
     if first is not None:
         legs.append(first[0])
@@ -355,7 +428,15 @@ def _build_hub_chain_option(
     )
 
     last = _feeder_leg(
-        node_b, dest_node, "to Destination", 5.0, req.luggage_mode, req.night_safety, road_legs
+        node_b,
+        dest_node,
+        "to Destination",
+        5.0,
+        req.luggage_mode,
+        req.night_safety,
+        road_legs,
+        weather=weather,
+        depart_dt=base_dt,
     )
     if last is not None:
         legs.append(last[0])
@@ -477,6 +558,8 @@ def add_multimodal_options(
                     base_dt,
                     legs_map,
                     "Traffic-free city metro corridor + feeder ride.",
+                    core_points=_metro_corridor_polyline(m_a[0], m_b[0], m_hubs),
+                    weather=weather,
                 )
                 opts.append(opt)
                 extra_stops.extend(st)
@@ -530,17 +613,18 @@ def add_multimodal_options(
         )
         if r_a and r_b and r_a[0].id != r_b[0].id:
             real_trains = find_real_trains_between(
-                r_a[0].lat, r_a[0].lon, r_b[0].lat, r_b[0].lon, r_a[0].code, r_b[0].code
+                r_a[0].lat, r_a[0].lon, r_b[0].lat, r_b[0].lon, r_a[0].code, r_b[0].code, limit=4
             )
-            mt = real_trains[0] if real_trains else None
-            rail_km = (
-                mt.distance_km
-                if mt
-                else round(dist_km(r_a[0].lat, r_a[0].lon, r_b[0].lat, r_b[0].lon) * 1.15, 1)
-            )
-            if rail_km >= 25.0:
-                low_r = round(max(95.0, rail_km * 0.45))
-                high_r = round(max(low_r + 120.0, rail_km * 1.45))
+            train_entries = real_trains[:3] if real_trains else [None]
+            for t_idx, mt in enumerate(train_entries):
+                rail_km = (
+                    mt.distance_km
+                    if mt
+                    else round(dist_km(r_a[0].lat, r_a[0].lon, r_b[0].lat, r_b[0].lon) * 1.15, 1)
+                )
+                if rail_km < 25.0:
+                    continue
+                low_r, high_r = _estimate_train_fare_band(rail_km, mt.train_type if mt else "")
                 t_dur = mt.duration_min if mt else round(max(45.0, (rail_km / 62.0) * 60.0), 1)
                 t_label = (
                     f"{mt.name} #{mt.number} ({r_a[0].code} → {r_b[0].code})"
@@ -558,8 +642,9 @@ def add_multimodal_options(
                     if mt
                     else "Estimated rail tariff range (SL to 3A) + station transfers."
                 )
+                opt_id = "express_train" if t_idx == 0 else f"express_train_alt_{t_idx}"
                 opt, st = _build_hub_chain_option(
-                    "express_train",
+                    opt_id,
                     t_title,
                     "train",
                     "train",
@@ -572,16 +657,142 @@ def add_multimodal_options(
                     t_dur,
                     35.0,
                     float(round((low_r + high_r) / 2.0)),
-                    (float(low_r), float(high_r)),
+                    (low_r, high_r),
                     req,
                     base_dt,
                     legs_map,
                     t_note,
                     core_points=mt.points if mt else None,
                     data_authenticity="Open Dataset Timetable" if mt else "Hub-Anchored Estimate",
+                    weather=weather,
                 )
                 opts.append(opt)
                 extra_stops.extend(st)
+
+            # Composite Metro + Express Train path when origin has Metro access to the rail hub
+            m_orig = nearest_hub(origin_node.lat, origin_node.lon, m_hubs, 15.0)
+            m_rail = nearest_hub(r_a[0].lat, r_a[0].lon, m_hubs, 6.0)
+            if m_orig and m_rail and m_orig[0].id != m_rail[0].id:
+                mt0 = train_entries[0]
+                rail_km0 = (
+                    mt0.distance_km
+                    if mt0
+                    else round(dist_km(r_a[0].lat, r_a[0].lon, r_b[0].lat, r_b[0].lon) * 1.15, 1)
+                )
+                if rail_km0 >= 60.0:
+                    m_km0 = max(
+                        2.0,
+                        dist_km(m_orig[0].lat, m_orig[0].lon, m_rail[0].lat, m_rail[0].lon),
+                    )
+                    m_fare0 = float(min(60, max(15, round(10 + m_km0 * 2.5))))
+                    low_r0, high_r0 = _estimate_train_fare_band(
+                        rail_km0, mt0.train_type if mt0 else ""
+                    )
+                    r_dur0 = (
+                        mt0.duration_min
+                        if mt0
+                        else round(max(45.0, (rail_km0 / 62.0) * 60.0), 1)
+                    )
+                    n_m_o, n_m_r = hub_to_stop(m_orig[0]), hub_to_stop(m_rail[0])
+                    n_r_a, n_r_b = hub_to_stop(r_a[0]), hub_to_stop(r_b[0])
+                    c_legs: list[LegSpec] = []
+                    f_m = _feeder_leg(
+                        origin_node,
+                        n_m_o,
+                        f"to {m_orig[0].code}",
+                        3.0,
+                        req.luggage_mode,
+                        req.night_safety,
+                        legs_map,
+                        weather=weather,
+                        depart_dt=base_dt,
+                    )
+                    if f_m is not None:
+                        c_legs.append(f_m[0])
+                    c_legs.append(
+                        LegSpec(
+                            n_m_o,
+                            n_m_r,
+                            "metro",
+                            f"{_metro_brand(m_orig[0].id)} ({m_orig[0].code} → {r_a[0].code})",
+                            m_km0,
+                            round(max(8.0, m_km0 * 1.9), 1),
+                            0.0,
+                            5.0,
+                            4,
+                            m_fare0,
+                            (max(10.0, m_fare0 - 5.0), m_fare0 + 5.0),
+                            _metro_corridor_polyline(m_orig[0], m_rail[0], m_hubs),
+                        )
+                    )
+                    mt_title = (
+                        f"{mt0.name} #{mt0.number}"
+                        if mt0
+                        else f"Train ({r_a[0].code} → {r_b[0].code})"
+                    )
+                    mt_pts = (
+                        mt0.points
+                        if mt0
+                        else arc_points(n_r_a.lat, n_r_a.lon, n_r_b.lat, n_r_b.lon, 24)
+                    )
+                    c_legs.append(
+                        LegSpec(
+                            n_r_a,
+                            n_r_b,
+                            "train",
+                            mt_title,
+                            rail_km0,
+                            r_dur0,
+                            0.0,
+                            25.0,
+                            10,
+                            float(round((low_r0 + high_r0) / 2.0)),
+                            (low_r0, high_r0),
+                            mt_pts,
+                        )
+                    )
+                    f_d = _feeder_leg(
+                        n_r_b,
+                        dest_node,
+                        "to Destination",
+                        5.0,
+                        req.luggage_mode,
+                        req.night_safety,
+                        legs_map,
+                        weather=weather,
+                        depart_dt=base_dt,
+                    )
+                    if f_d is not None:
+                        c_legs.append(f_d[0])
+                    chops, ccl, cob, cpoly, _, ccur = assemble_hop_chain(
+                        c_legs, base_dt, req.mahalakshmi_eligible
+                    )
+                    mt_name = (
+                        f"Metro + Train ({m_orig[0].code} → {r_a[0].code} → {r_b[0].code})"
+                    )
+                    mt_auth: Literal["Open Dataset Timetable", "Hub-Anchored Estimate"] = (
+                        "Open Dataset Timetable" if mt0 else "Hub-Anchored Estimate"
+                    )
+                    opts.append(
+                        RouteOption(
+                            id="metro_plus_train",
+                            name=mt_name,
+                            primary_mode="train",
+                            strategy="train",
+                            stops=[chops[0].from_id, *[h.to_id for h in chops]],
+                            polyline=cpoly,
+                            expected_duration_min=round(ccur, 1),
+                            duration_range_min=total_duration_range(chops),
+                            meat_min=round(ccur + 6.0, 1),
+                            minutes_saved_vs_baseline=0.0,
+                            catch_probability=0.90,
+                            cost=build_cost_breakdown(0.0, ccl, req.mahalakshmi_eligible, cob),
+                            hops=chops,
+                            data_authenticity=mt_auth,
+                            notes="Uses traffic-free city Metro to reach the rail terminus.",
+                        )
+                    )
+                    extra_stops.extend([n_m_o, n_m_r, n_r_a, n_r_b])
 
         # Connecting Superfast Rail + Express Bus via major junction (when distinct from r_b)
         if direct_km >= 180.0 and r_a:
@@ -662,58 +873,72 @@ def add_multimodal_options(
             if air_km >= 180.0:
                 added_air_pair = (a_a[0].id, a_b[0].id)
                 f_list = flights_map.get((a_a[0].code, a_b[0].code), [])
-                live_f = f_list[0] if f_list else None
-                if live_f is not None:
-                    f_dur = live_f.duration_min
-                    f_fare = live_f.price_inr
-                    f_band = (float(f_fare), float(round(f_fare * 1.15)))
-                    f_title = f"Flight {live_f.flight_code} ({a_a[0].code} → {a_b[0].code})"
-                    f_lbl = (
-                        f"Live Flight {live_f.flight_code} ({a_a[0].code} → {a_b[0].code} "
-                        f"· {live_f.stops} stop)"
+                flight_entries = f_list[:3] if f_list else [None]
+                for f_idx, live_f in enumerate(flight_entries):
+                    if live_f is not None:
+                        f_dur = live_f.duration_min
+                        if live_f.price_inr > 0:
+                            f_fare = live_f.price_inr
+                            f_band = (float(f_fare), float(round(f_fare * 1.15)))
+                        else:
+                            low_a = round(max(2900.0, 2200.0 + air_km * 1.9))
+                            high_a = round(low_a * 1.55)
+                            f_fare = float(round((low_a + high_a) / 2.0))
+                            f_band = (float(low_a), float(high_a))
+                        f_title = f"Flight {live_f.flight_code} ({a_a[0].code} → {a_b[0].code})"
+                        f_lbl = (
+                            f"Live Flight {live_f.flight_code} ({a_a[0].code} → {a_b[0].code} "
+                            f"· {live_f.stops} stop)"
+                        )
+                        f_auth: Literal["Live Airline API", "Hub-Anchored Estimate"] = (
+                            "Live Airline API"
+                        )
+                        dep_hhmm = live_f.departure_iso[11:16] or "--:--"
+                        arr_hhmm = live_f.arrival_iso[11:16] or "--:--"
+                        f_note = (
+                            f"Live airline offer ({dep_hhmm} → {arr_hhmm}) "
+                            "+ 90m check-in & transfers."
+                        )
+                    else:
+                        low_a = round(max(2900.0, 2200.0 + air_km * 1.9))
+                        high_a = round(low_a * 1.55)
+                        f_dur = round(max(50.0, (air_km / 760.0) * 60.0 + 25.0), 1)
+                        f_fare = float(round((low_a + high_a) / 2.0))
+                        f_band = (float(low_a), float(high_a))
+                        f_title = f"Flight ({a_a[0].code} → {a_b[0].code})"
+                        f_lbl = (
+                            f"Domestic Flight ({a_a[0].code} → {a_b[0].code} "
+                            "+ 90m airport check-in)"
+                        )
+                        f_auth = "Hub-Anchored Estimate"
+                        f_note = (
+                            "Fastest air corridor with airport security buffer & cab transfers."
+                        )
+                    f_id = "domestic_flight" if f_idx == 0 else f"domestic_flight_alt_{f_idx}"
+                    opt, st = _build_hub_chain_option(
+                        f_id,
+                        f_title,
+                        "airplane",
+                        "airplane",
+                        origin_node,
+                        a_a[0],
+                        a_b[0],
+                        dest_node,
+                        f_lbl,
+                        air_km,
+                        f_dur,
+                        90.0,
+                        f_fare,
+                        f_band,
+                        req,
+                        base_dt,
+                        legs_map,
+                        f_note,
+                        data_authenticity=f_auth,
+                        weather=weather,
                     )
-                    f_auth: Literal["Live Airline API", "Hub-Anchored Estimate"] = (
-                        "Live Airline API"
-                    )
-                    f_note = (
-                        f"Amadeus live offer ({live_f.departure_iso[11:16]} → "
-                        f"{live_f.arrival_iso[11:16]}) + 90m check-in & transfers."
-                    )
-                else:
-                    low_a = round(max(2900.0, 2200.0 + air_km * 1.9))
-                    high_a = round(low_a * 1.55)
-                    f_dur = round(max(50.0, (air_km / 760.0) * 60.0 + 25.0), 1)
-                    f_fare = float(round((low_a + high_a) / 2.0))
-                    f_band = (float(low_a), float(high_a))
-                    f_title = f"Flight ({a_a[0].code} → {a_b[0].code})"
-                    f_lbl = (
-                        f"Domestic Flight ({a_a[0].code} → {a_b[0].code} + 90m airport check-in)"
-                    )
-                    f_auth = "Hub-Anchored Estimate"
-                    f_note = "Fastest air corridor with airport security buffer & cab transfers."
-                opt, st = _build_hub_chain_option(
-                    "domestic_flight",
-                    f_title,
-                    "airplane",
-                    "airplane",
-                    origin_node,
-                    a_a[0],
-                    a_b[0],
-                    dest_node,
-                    f_lbl,
-                    air_km,
-                    f_dur,
-                    90.0,
-                    f_fare,
-                    f_band,
-                    req,
-                    base_dt,
-                    legs_map,
-                    f_note,
-                    data_authenticity=f_auth,
-                )
-                opts.append(opt)
-                extra_stops.extend(st)
+                    opts.append(opt)
+                    extra_stops.extend(st)
 
         major_hubs = tuple(h for h in a_hubs if h.id in m_air_ids)
         g_a = best_enroute_hub(
@@ -741,8 +966,14 @@ def add_multimodal_options(
                 live_gf = gf_list[0] if gf_list else None
                 if live_gf is not None:
                     g_dur = live_gf.duration_min
-                    g_fare = live_gf.price_inr
-                    g_band = (float(g_fare), float(round(g_fare * 1.15)))
+                    if live_gf.price_inr > 0:
+                        g_fare = live_gf.price_inr
+                        g_band = (float(g_fare), float(round(g_fare * 1.15)))
+                    else:
+                        low_ga = round(max(3100.0, 2200.0 + gw_air_km * 1.85))
+                        high_ga = round(low_ga * 1.50)
+                        g_fare = float(round((low_ga + high_ga) / 2.0))
+                        g_band = (float(low_ga), float(high_ga))
                     g_title = (
                         f"Flight {live_gf.flight_code} + Express ({g_a[0].code} → {g_b[0].code})"
                     )
@@ -977,7 +1208,12 @@ def _candidate_city_bus_hubs(
         elif d_orig <= 45.0 and 0.5 <= d_orig < d_dest and d_dest >= 12.0:
             scored.append((d_orig, hub, True))
 
-    scored.sort(key=lambda item: item[0])
+    scored.sort(
+        key=lambda item: (
+            1 if (direct_km > 200.0 and item[1].id.startswith("OSM_B_")) else 0,
+            item[0],
+        )
+    )
     chosen: list[tuple[TransitHub, bool]] = []
     seen_ids: set[str] = set()
     for _, hub, near_origin in scored:
@@ -1039,6 +1275,21 @@ def collect_custom_hub_pairs(
     return pairs[:14]
 
 
+def _bus_env_mult(weather: WeatherSnapshot) -> float:
+    mult = 1.0
+    if weather.precipitation_mm >= 8.0:
+        mult += 0.16
+    elif weather.precipitation_mm >= 1.0:
+        mult += 0.08
+    if weather.visibility_m < 400:
+        mult += 0.16
+    elif weather.visibility_m < 1200:
+        mult += 0.08
+    if weather.terrain_grade_pct >= 2.5 or weather.elevation_gain_m >= 180.0:
+        mult += 0.07
+    return mult
+
+
 def build_city_hub_transfer_routes(
     req: OptimizeRequest,
     origin_node: StopNode,
@@ -1061,17 +1312,18 @@ def build_city_hub_transfer_routes(
     src_short = origin_node.name.split(",")[0].split(" (")[0].strip()
     dst_short = dest_node.name.split(",")[0].split(" (")[0].strip()
 
-    for hub, near_origin in candidates[:3]:
+    for hub, near_origin in candidates:
         hub_node = hub_to_stop(hub)
         extra_stops.append(hub_node)
         local_short = src_short if near_origin else dst_short
         remote_short = dst_short if near_origin else src_short
 
+        env_mult = _bus_env_mult(weather)
         d1, dur1, del1, p1 = lookup_leg_metrics(
-            origin_node, hub_node, road_legs, 1.1 if near_origin else 1.32
+            origin_node, hub_node, road_legs, (1.1 if near_origin else 1.32) * env_mult
         )
         d2, dur2, del2, p2 = lookup_leg_metrics(
-            hub_node, dest_node, road_legs, 1.32 if near_origin else 1.1
+            hub_node, dest_node, road_legs, (1.32 if near_origin else 1.1) * env_mult
         )
         f1, m1 = estimate_bus_fare(d1)
         f2, m2 = estimate_bus_fare(d2)
@@ -1129,6 +1381,7 @@ def build_city_hub_transfer_routes(
             u_dur,
             luggage_mode=req.luggage_mode,
             night_safety=req.night_safety,
+            weather=weather,
         )
         p_catch = compute_catch_probability("split_lateral", segs, weather, 2)
         meat = compute_meat_min(cursor, p_catch, 2, "split_lateral")
@@ -1180,12 +1433,14 @@ def build_city_hub_transfer_routes(
             m_dur = round(m_km * 2.0, 1)
             m_fare = float(min(60, max(20, round(10 + m_km * 2.5))))
             t_a, t_b = (origin_node, bus_node) if not near_orig else (bus_node, dest_node)
-            t_km, t_dur, t_del, t_pts = lookup_leg_metrics(t_a, t_b, road_legs, 1.14)
+            t_km, t_dur, t_del, t_pts = lookup_leg_metrics(
+                t_a, t_b, road_legs, 1.14 * _bus_env_mult(weather)
+            )
             t_fare, _ = estimate_bus_fare(t_km)
             u_a, u_b = (city_end, city_m_node) if near_orig else (city_m_node, city_end)
             u_km, u_dur, u_del, u_pts = lookup_leg_metrics(u_a, u_b, road_legs, 1.05)
 
-            m_pts = arc_points(city_m_node.lat, city_m_node.lon, bus_node.lat, bus_node.lon, 14)
+            m_pts = _metro_corridor_polyline(m_city[0], m_hub[0], m_hubs)
             if near_orig:
                 legs3 = [
                     LegSpec(
@@ -1285,7 +1540,13 @@ def build_city_hub_transfer_routes(
                 legs3, base_dt, req.mahalakshmi_eligible
             )
             rc3 = estimate_ridecheap_quotes(
-                rc_from, rc_to, u_km, u_dur, req.luggage_mode, req.night_safety
+                rc_from,
+                rc_to,
+                u_km,
+                u_dur,
+                req.luggage_mode,
+                req.night_safety,
+                weather=weather,
             )
             m_brand = _metro_brand(m_city[0].id)
             combo = RouteOption(

@@ -5,14 +5,25 @@ from __future__ import annotations
 from models import SegmentState, WeatherSnapshot
 
 
-def _visibility_penalty(weather: WeatherSnapshot) -> float:
+def _weather_penalty(weather: WeatherSnapshot) -> float:
+    vis_pen = 0.0
     if weather.visibility_m < 400:
-        return 0.14
-    if weather.visibility_m < 1200:
-        return 0.08
-    if weather.visibility_m < 4000:
-        return 0.03
-    return 0.0
+        vis_pen = 0.14
+    elif weather.visibility_m < 1200:
+        vis_pen = 0.08
+    elif weather.visibility_m < 4000:
+        vis_pen = 0.03
+
+    rain_pen = 0.0
+    if weather.precipitation_mm >= 10.0:
+        rain_pen = 0.12
+    elif weather.precipitation_mm >= 2.5:
+        rain_pen = 0.07
+    elif weather.precipitation_mm >= 0.5:
+        rain_pen = 0.03
+
+    wind_pen = 0.03 if weather.wind_speed_kmh >= 35.0 else 0.0
+    return min(0.24, vis_pen + rain_pen + wind_pen)
 
 
 def compute_catch_probability(
@@ -22,22 +33,22 @@ def compute_catch_probability(
     transfer_count: int,
 ) -> float:
     """Estimate connection survival probability P(catch) in [0.15, 0.99]."""
-    vis_pen = _visibility_penalty(weather)
+    env_pen = _weather_penalty(weather)
     total_delay = sum(seg.traffic_delay_min for seg in legs)
 
     if strategy == "ridecheap_switch":
         # On-demand ride-hailing eliminates bus-to-bus missed-connection risk.
-        base = 0.97 - (vis_pen * 0.25) - min(0.08, total_delay * 0.0015)
+        base = 0.97 - (env_pen * 0.25) - min(0.08, total_delay * 0.0015)
         return round(min(0.99, max(0.75, base)), 2)
 
     if strategy == "usual_trunk":
         # Staying through Secunderabad exposes the transfer to urban bottleneck variance.
-        base = 0.91 - (vis_pen * 1.1) - min(0.35, total_delay * 0.006)
+        base = 0.91 - (env_pen * 1.1) - min(0.35, total_delay * 0.006)
         return round(min(0.98, max(0.35, base)), 2)
 
     # Timed intermediate bus transfer(s) at Alwal or Suchitra.
     transfer_factor = 1.0 + max(0, transfer_count - 1) * 0.65
-    base = 0.93 - (vis_pen * 0.65 * transfer_factor) - min(0.18, total_delay * 0.003)
+    base = 0.93 - (env_pen * 0.65 * transfer_factor) - min(0.18, total_delay * 0.003)
     return round(min(0.98, max(0.45, base)), 2)
 
 

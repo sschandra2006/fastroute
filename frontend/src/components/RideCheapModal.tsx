@@ -6,6 +6,7 @@ interface RideCheapModalProps {
   open: boolean;
   pickupName: string;
   destinationName: string;
+  isDirect?: boolean;
   groups: RideCategoryGroup[];
   onClose: () => void;
 }
@@ -19,6 +20,7 @@ export function RideCheapModal({
   open,
   pickupName,
   destinationName,
+  isDirect = false,
   groups,
   onClose,
 }: RideCheapModalProps) {
@@ -31,8 +33,8 @@ export function RideCheapModal({
           <div>
             <h2 className="text-base font-bold text-slate-900">Ride Categories</h2>
             <p className="text-xs text-slate-500">
-              {pickupName.split(" (")[0]} → {destinationName.split(" (")[0]} · Fare &amp; ETA
-              ranges
+              {isDirect ? "Door-to-door" : "Last-mile transfer"}:{" "}
+              {pickupName.split(" (")[0]} → {destinationName.split(" (")[0]}
             </p>
           </div>
           <button
@@ -46,6 +48,11 @@ export function RideCheapModal({
         </div>
 
         <div className="mt-3 flex-1 space-y-3 overflow-y-auto">
+          {groups.length === 0 && (
+            <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-600">
+              No local Bike, Auto, or Cab transfer needed for this direct corridor.
+            </div>
+          )}
           {groups.map((group) => (
             <div
               key={group.vehicle_type}

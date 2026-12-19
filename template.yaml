@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
-Description: Fast Route + RideCheap serverless backend (API Gateway, Lambda, S3, DynamoDB, EventBridge, SNS)
+Description: Fast Route + RideCheap AWS Serverless Stack (CloudFront, S3, API Gateway, Lambda, Location, Bedrock, DynamoDB, EventBridge, SNS, CloudWatch)
 
 Parameters:
   GoogleMapsApiKey:
@@ -11,6 +11,27 @@ Parameters:
     Type: String
     NoEcho: true
     Default: ""
+  SerpApiKey:
+    Type: String
+    NoEcho: true
+    Default: ""
+  SearchApiKey:
+    Type: String
+    NoEcho: true
+    Default: ""
+  AviationstackKey:
+    Type: String
+    NoEcho: true
+    Default: ""
+  AwsUseLocation:
+    Type: String
+    Default: "true"
+  RoutingProviderPriority:
+    Type: String
+    Default: "aws"
+  BedrockModelId:
+    Type: String
+    Default: "amazon.nova-micro-v1:0"
   CorsOrigins:
     Type: String
     Default: "http://localhost:5173"
@@ -18,15 +39,23 @@ Parameters:
 Globals:
   Function:
     Runtime: python3.13
-    Timeout: 15
-    MemorySize: 256
+    Timeout: 20
+    MemorySize: 512
     Architectures:
       - x86_64
     Environment:
       Variables:
         GOOGLE_MAPS_API_KEY: !Ref GoogleMapsApiKey
         TOMTOM_API_KEY: !Ref TomTomApiKey
+        SERPAPI_KEY: !Ref SerpApiKey
+        SEARCHAPI_KEY: !Ref SearchApiKey
+        AVIATIONSTACK_KEY: !Ref AviationstackKey
+        AWS_USE_LOCATION: !Ref AwsUseLocation
+        ROUTING_PROVIDER_PRIORITY: !Ref RoutingProviderPriority
+        BEDROCK_MODEL_ID: !Ref BedrockModelId
+        CLOUDWATCH_NAMESPACE: FastRoute/Optimizer
         FASTROUTE_S3_BUCKET: !Ref CorridorDataBucket
+        FASTROUTE_S3_OPEN_DATA_PREFIX: open_data
         FASTROUTE_CORRIDOR_S3_KEY: corridor_graph.json
         FASTROUTE_DDB_TABLE: !Ref FastRouteStateTable
         FASTROUTE_SNS_TOPIC_ARN: !Ref SwitchAlertsTopic
@@ -83,10 +112,24 @@ Resources:
       CodeUri: backend/
       Handler: src.main.handler
       Policies:
-        - S3ReadPolicy:
+        - S3CrudPolicy:
             BucketName: !Ref CorridorDataBucket
         - DynamoDBCrudPolicy:
             TableName: !Ref FastRouteStateTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - geo-places:SearchText
+                - geo-routes:CalculateRoutes
+              Resource: "*"
+            - Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+              Resource: !Sub "arn:aws:bedrock:${AWS::Region}::foundation-model/*"
+            - Effect: Allow
+              Action:
+                - cloudwatch:PutMetricData
+              Resource: "*"
       Events:
         ApiProxy:
           Type: HttpApi
@@ -107,24 +150,118 @@ Resources:
       CodeUri: backend/
       Handler: src.monitor_handler.handler
       Policies:
-        - S3ReadPolicy:
+        - S3CrudPolicy:
             BucketName: !Ref CorridorDataBucket
         - DynamoDBCrudPolicy:
             TableName: !Ref FastRouteStateTable
         - SNSPublishMessagePolicy:
             TopicName: !GetAtt SwitchAlertsTopic.TopicName
+        - Statement:
+            - Effect: Allow
+              Action:
+                - geo-routes:CalculateRoutes
+                - cloudwatch:PutMetricData
+              Resource: "*"
       Events:
         CorridorSchedule:
           Type: Schedule
           Properties:
             Schedule: rate(20 minutes)
-            Description: Periodic Fast Route corridor health evaluation (respects TomTom daily quota)
+            Description: Periodic Fast Route corridor evaluation & CloudWatch/SNS telemetry
             Enabled: true
+
+  FrontendBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  FrontendOAC:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: FastRouteFrontendOAC
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  FrontendBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref FrontendBucket
+      PolicyDocument:
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub "${FrontendBucket.Arn}/*"
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub "arn:aws:cloudfront::${AWS::AccountId}:distribution/${FastRouteCdn}"
+
+  FastRouteCdn:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        DefaultRootObject: index.html
+        Origins:
+          - Id: FrontendS3Origin
+            DomainName: !GetAtt FrontendBucket.RegionalDomainName
+            S3OriginConfig:
+              OriginAccessIdentity: ""
+            OriginAccessControlId: !Ref FrontendOAC
+          - Id: ApiGatewayOrigin
+            DomainName: !Sub "${FastRouteHttpApi}.execute-api.${AWS::Region}.amazonaws.com"
+            CustomOriginConfig:
+              OriginProtocolPolicy: https-only
+        DefaultCacheBehavior:
+          TargetOriginId: FrontendS3Origin
+          ViewerProtocolPolicy: redirect-to-https
+          ForwardedValues:
+            QueryString: false
+        CacheBehaviors:
+          - PathPattern: /api/*
+            TargetOriginId: ApiGatewayOrigin
+            ViewerProtocolPolicy: redirect-to-https
+            AllowedMethods: [GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE]
+            ForwardedValues:
+              QueryString: true
+        CustomErrorResponses:
+          - ErrorCode: 404
+            ResponseCode: 200
+            ResponsePagePath: /index.html
+
+  ApiErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Fast Route Lambda 5xx Error Alarm
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref FastRouteApiFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 3
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      AlarmActions:
+        - !Ref SwitchAlertsTopic
 
 Outputs:
   ApiUrl:
     Description: Live HTTP API Gateway endpoint for the Fast Route frontend
     Value: !Sub "https://${FastRouteHttpApi}.execute-api.${AWS::Region}.amazonaws.com"
+  CloudFrontUrl:
+    Description: Live Amazon CloudFront CDN URL for the Fast Route React SPA + API
+    Value: !Sub "https://${FastRouteCdn.DomainName}"
+  FrontendBucketName:
+    Value: !Ref FrontendBucket
   CorridorBucketName:
     Value: !Ref CorridorDataBucket
   StateTableName:

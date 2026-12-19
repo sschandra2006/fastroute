@@ -37,7 +37,7 @@ class PlaceSearchResponse(BaseModel):
 
 
 class SegmentState(BaseModel):
-    """Live or simulated travel-time and delay snapshot for a road/transit leg."""
+    """Live travel-time and delay snapshot for a road/transit leg."""
 
     from_id: str
     to_id: str
@@ -48,15 +48,15 @@ class SegmentState(BaseModel):
     geometry: list[tuple[float, float]] = Field(default_factory=list)
     source: Literal[
         "google_routes_live",
+        "aws_location_routes",
         "tomtom_live",
         "osrm_road_live",
-        "simulated",
         "baseline_fallback",
     ] = "baseline_fallback"
 
 
 class WeatherSnapshot(BaseModel):
-    """Visibility and winter-fog metrics from Open-Meteo."""
+    """Live weather, air quality, and terrain metrics from Google & Open-Meteo APIs."""
 
     temperature_c: float
     relative_humidity_pct: float
@@ -64,7 +64,16 @@ class WeatherSnapshot(BaseModel):
     wind_speed_kmh: float
     visibility_m: float
     fog_risk: Literal["clear", "haze", "moderate_fog", "dense_fog"]
-    source: Literal["open_meteo", "simulated", "baseline_fallback"] = "baseline_fallback"
+    precipitation_mm: float = 0.0
+    condition: str = "Clear"
+    aqi: int | None = None
+    elevation_origin_m: float | None = None
+    elevation_dest_m: float | None = None
+    elevation_gain_m: float = 0.0
+    terrain_grade_pct: float = 0.0
+    air_quality_source: str | None = None
+    elevation_source: str | None = None
+    source: Literal["google_weather", "open_meteo", "baseline_fallback"] = "baseline_fallback"
 
 
 class CostItem(BaseModel):
@@ -154,6 +163,7 @@ class RouteHop(BaseModel):
     fare_inr: float
     mahalakshmi_waived: bool = False
     geometry: list[tuple[float, float]] = Field(default_factory=list)
+    instructions: list[str] = Field(default_factory=list)
 
 
 class RouteOption(BaseModel):
@@ -229,8 +239,7 @@ class OptimizeRequest(BaseModel):
     max_extra_budget: float = Field(default=250.0, ge=0.0, le=5000.0)
     luggage_mode: bool = False
     night_safety: bool = False
-    simulated_fog_level: Literal["none", "moderate", "dense"] = "none"
-    simulated_traffic_delay_min: float = Field(default=0.0, ge=0.0, le=180.0)
+    departure_time: str | None = None
 
 
 class RideCheapRequest(BaseModel):
@@ -238,9 +247,9 @@ class RideCheapRequest(BaseModel):
 
     pickup_id: str = "ALWL"
     destination_id: str = "GDM"
-    simulated_traffic_delay_min: float = Field(default=0.0, ge=0.0, le=180.0)
     luggage_mode: bool = False
     night_safety: bool = False
+    departure_time: str | None = None
 
 
 class OptimizeResponse(BaseModel):
@@ -299,3 +308,8 @@ class HealthResponse(BaseModel):
     tomtom_configured: bool
     s3_configured: bool
     ddb_configured: bool
+    aws_location_configured: bool = False
+    bedrock_configured: bool = False
+    cloudwatch_configured: bool = False
+    sns_configured: bool = False
+    aws_services_active: list[str] = Field(default_factory=list)

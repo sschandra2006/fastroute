@@ -1,4 +1,4 @@
-import { Navigation, Pause, Play, RotateCcw } from "lucide-react";
+import { MapPin, Navigation, Pause, Play, RotateCcw } from "lucide-react";
 import maplibregl from "maplibre-gl";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { RouteHop, RouteOption, StopNode } from "../types/api";
@@ -9,11 +9,15 @@ interface MapCanvasProps {
   selectedRouteId: string;
   focusedHopStep: number | null;
   navigating: boolean;
+  pinMode?: "from" | "to" | null;
+  onSetPinMode?: (mode: "from" | "to" | null) => void;
+  onMapPickPin?: (lat: number, lon: number) => void;
   onToggleNavigate: () => void;
   onSelectHop: (step: number | null) => void;
 }
 
 function hopLineColor(hop: RouteHop): string {
+  if (hop.mode === "walk") return "#475569";
   if (hop.mode === "airplane") return "#0284c7";
   if (hop.mode === "train") return "#2563eb";
   if (hop.mode === "metro" || hop.mode === "mmts") return "#0d9488";
@@ -99,6 +103,9 @@ export function MapCanvas({
   selectedRouteId,
   focusedHopStep,
   navigating,
+  pinMode = null,
+  onSetPinMode,
+  onMapPickPin,
   onToggleNavigate,
   onSelectHop,
 }: MapCanvasProps) {
@@ -107,6 +114,7 @@ export function MapCanvas({
   const markersRef = useRef<maplibregl.Marker[]>([]);
   const vehicleMarkerRef = useRef<maplibregl.Marker | null>(null);
   const [navProgress, setNavProgress] = useState(0);
+  const [liveGps, setLiveGps] = useState<{ lat: number; lon: number } | null>(null);
 
   const activeRoute = useMemo(
     () => routes.find((r) => r.id === selectedRouteId) ?? routes[0],
@@ -118,11 +126,46 @@ export function MapCanvas({
   }, [selectedRouteId]);
 
   useEffect(() => {
-    if (!navigating || !activeRoute || activeRoute.polyline.length < 2) return;
+    const map = mapRef.current;
+    if (!map) return;
+    map.getCanvas().style.cursor = pinMode ? "crosshair" : "";
+    if (!pinMode || !onMapPickPin) return;
+    const handleClick = (e: maplibregl.MapMouseEvent) => {
+      onMapPickPin(e.lngLat.lat, e.lngLat.lng);
+    };
+    map.on("click", handleClick);
+    return () => {
+      map.off("click", handleClick);
+      map.getCanvas().style.cursor = "";
+    };
+  }, [pinMode, onMapPickPin]);
+
+  useEffect(() => {
+    if (!navigating || !activeRoute || activeRoute.polyline.length < 2) {
+      setLiveGps(null);
+      return;
+    }
     const timer = window.setInterval(() => {
       setNavProgress((prev) => (prev >= 1 ? 0 : Math.min(1, prev + 0.012)));
     }, 180);
-    return () => window.clearInterval(timer);
+    let watchId: number | null = null;
+    if (navigator.geolocation) {
+      watchId = navigator.geolocation.watchPosition(
+        (pos) => {
+          setLiveGps({ lat: pos.coords.latitude, lon: pos.coords.longitude });
+        },
+        () => {
+          // Keep smooth route simulation fallback when device GPS is unavailable.
+        },
+        { enableHighAccuracy: true, maximumAge: 5000 },
+      );
+    }
+    return () => {
+      window.clearInterval(timer);
+      if (watchId !== null && navigator.geolocation) {
+        navigator.geolocation.clearWatch(watchId);
+      }
+    };
   }, [navigating, activeRoute]);
 
   useEffect(() => {
@@ -324,7 +367,9 @@ export function MapCanvas({
 
     const pts = activeRoute.polyline;
     const rawIdx = Math.min(pts.length - 1, Math.floor(navProgress * (pts.length - 1)));
-    const [lat, lon] = pts[rawIdx];
+    const [simLat, simLon] = pts[rawIdx];
+    const lat = liveGps ? liveGps.lat : simLat;
+    const lon = liveGps ? liveGps.lon : simLon;
 
     if (!vehicleMarkerRef.current) {
       vehicleMarkerRef.current = new maplibregl.Marker({
@@ -335,7 +380,7 @@ export function MapCanvas({
     } else {
       vehicleMarkerRef.current.setLngLat([lon, lat]);
     }
-  }, [navigating, navProgress, activeRoute]);
+  }, [navigating, navProgress, liveGps, activeRoute]);
 
   const activeNavHop = useMemo(() => {
     if (!activeRoute || activeRoute.hops.length === 0) return null;
@@ -361,7 +406,12 @@ export function MapCanvas({
                 <strong>
                   {activeNavHop.from_code} → {activeNavHop.to_code}
                 </strong>{" "}
-                · {shortStopName(activeNavHop.to_name)} ({Math.round(navProgress * 100)}%)
+                · {activeNavHop.instructions?.[0] ?? shortStopName(activeNavHop.to_name)} (
+                {liveGps ? "Live GPS" : `${Math.round(navProgress * 100)}%`})
+              </span>
+            ) : pinMode ? (
+              <span className="text-green-700 font-semibold">
+                Click map to drop {pinMode === "from" ? "From" : "To"} pin
               </span>
             ) : (
               <span>
@@ -374,6 +424,32 @@ export function MapCanvas({
           </div>
 
           <div className="pointer-events-auto flex items-center gap-1.5">
+            {onSetPinMode && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onSetPinMode(pinMode === "from" ? null : "from")}
+                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1.5 text-[11px] font-medium shadow-sm transition ${
+                    pinMode === "from"
+                      ? "border-green-600 bg-green-600 text-white"
+                      : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                  }`}
+                >
+                  <MapPin className="h-3 w-3" /> Pin From
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSetPinMode(pinMode === "to" ? null : "to")}
+                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1.5 text-[11px] font-medium shadow-sm transition ${
+                    pinMode === "to"
+                      ? "border-red-600 bg-red-600 text-white"
+                      : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                  }`}
+                >
+                  <MapPin className="h-3 w-3" /> Pin To
+                </button>
+              </>
+            )}
             {focusedHopStep !== null && (
               <button
                 type="button"

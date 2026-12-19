@@ -7,6 +7,7 @@ import contextlib
 import csv
 import io
 import json
+import os
 import re
 import time
 from dataclasses import dataclass
@@ -15,6 +16,7 @@ from pathlib import Path
 import httpx
 
 from config import Settings
+from data.aws_services import ddb_cache_get, ddb_cache_put, s3_read_json, s3_write_json
 from data.multimodal_hubs import (
     AIRPORT_HUBS,
     BUS_HUBS,
@@ -25,7 +27,11 @@ from data.multimodal_hubs import (
     dist_km,
 )
 
-_CACHE_DIR = Path(__file__).resolve().parent / ".cache"
+_CACHE_DIR = (
+    Path("/tmp/fastroute_cache")
+    if os.getenv("AWS_LAMBDA_FUNCTION_NAME")
+    else Path(__file__).resolve().parent / ".cache"
+)
 _STATIONS_INDEX_PATH = _CACHE_DIR / "rail_stations.json"
 _TRAINS_INDEX_PATH = _CACHE_DIR / "rail_trains.json"
 _AIRPORTS_INDEX_PATH = _CACHE_DIR / "airports_in.json"
@@ -72,7 +78,7 @@ def _is_fresh(path: Path) -> bool:
     return path.exists() and (time.time() - path.stat().st_mtime) < _TTL_SECONDS
 
 
-def _downsample_coords(raw_coords: list[list[float]], max_pts: int = 36) -> list[list[float]]:
+def _downsample_coords(raw_coords: list[list[float]], max_pts: int = 120) -> list[list[float]]:
     if len(raw_coords) <= max_pts:
         return [[round(float(c[1]), 4), round(float(c[0]), 4)] for c in raw_coords if len(c) >= 2]
     step = (len(raw_coords) - 1) / (max_pts - 1)
@@ -251,8 +257,11 @@ def _hydrate_from_disk() -> None:
         _DYNAMIC_MAJOR_AIR_IDS = frozenset(major_ids)
 
 
-async def ensure_open_datasets_loaded(timeout_s: float = 8.0) -> None:
-    """Ensure dynamic open India rail & airport datasets are hydrated cleanly once."""
+async def ensure_open_datasets_loaded(
+    timeout_s: float = 8.0,
+    settings: Settings | None = None,
+) -> None:
+    """Hydrate open India rail & airport datasets from local cache, Amazon S3, or GitHub/CSV."""
     global _LOADED
     if _LOADED:
         return
@@ -262,6 +271,22 @@ async def ensure_open_datasets_loaded(timeout_s: float = 8.0) -> None:
         need_st = not _is_fresh(_STATIONS_INDEX_PATH)
         need_tr = not _is_fresh(_TRAINS_INDEX_PATH)
         need_ap = not _is_fresh(_AIRPORTS_INDEX_PATH)
+
+        if (need_st or need_tr or need_ap) and settings and settings.s3_bucket:
+            _CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            prefix = settings.s3_open_data_prefix
+            for needed, path, s3_name in (
+                (need_st, _STATIONS_INDEX_PATH, f"{prefix}/rail_stations.json"),
+                (need_tr, _TRAINS_INDEX_PATH, f"{prefix}/rail_trains.json"),
+                (need_ap, _AIRPORTS_INDEX_PATH, f"{prefix}/airports_in.json"),
+            ):
+                if needed:
+                    s3_obj = await asyncio.to_thread(s3_read_json, s3_name, settings)
+                    if s3_obj is not None:
+                        path.write_text(json.dumps(s3_obj), encoding="utf-8")
+            need_st = not _is_fresh(_STATIONS_INDEX_PATH)
+            need_tr = not _is_fresh(_TRAINS_INDEX_PATH)
+            need_ap = not _is_fresh(_AIRPORTS_INDEX_PATH)
 
         if need_st or need_tr or need_ap:
             try:
@@ -286,6 +311,16 @@ async def ensure_open_datasets_loaded(timeout_s: float = 8.0) -> None:
                             elif tag == "ap":
                                 ap_b = res.content
                     _build_indexes_sync(st_b, tr_b, ap_b)
+                    if settings and settings.s3_bucket:
+                        prefix = settings.s3_open_data_prefix
+                        for path, s3_name in (
+                            (_STATIONS_INDEX_PATH, f"{prefix}/rail_stations.json"),
+                            (_TRAINS_INDEX_PATH, f"{prefix}/rail_trains.json"),
+                            (_AIRPORTS_INDEX_PATH, f"{prefix}/airports_in.json"),
+                        ):
+                            if path.exists():
+                                data = json.loads(path.read_text(encoding="utf-8"))
+                                await asyncio.to_thread(s3_write_json, s3_name, data, settings)
             except (httpx.HTTPError, OSError, ValueError):
                 pass
         with contextlib.suppress(OSError, ValueError):
@@ -324,6 +359,7 @@ def find_real_trains_between(
     b_lon: float,
     a_code: str | None = None,
     b_code: str | None = None,
+    limit: int = 4,
 ) -> list[MatchedTrain]:
     """Find real scheduled Indian Railways trains from DataMeet whose track connects A -> B."""
     if not _LOADED and _TRAINS_INDEX_PATH.exists():
@@ -365,7 +401,7 @@ def find_real_trains_between(
             )
             continue
 
-        if len(direct_hits) >= 2:
+        if len(direct_hits) >= limit:
             continue
 
         bb = row["bb"]
@@ -437,9 +473,9 @@ def find_real_trains_between(
 
     if direct_hits:
         direct_hits.sort(key=lambda item: item[0])
-        return [item[1] for item in direct_hits[:2]]
+        return [item[1] for item in direct_hits[:limit]]
     corridor_hits.sort(key=lambda item: item[0])
-    return [item[1] for item in corridor_hits[:2]]
+    return [item[1] for item in corridor_hits[:limit]]
 
 
 def _slug_code(name: str) -> str:
@@ -458,6 +494,17 @@ async def fetch_overpass_bus_and_metro(
     cached = _OVERPASS_CACHE.get(key)
     if cached and cached[0] > now:
         return cached[1], cached[2]
+
+    ddb_osm = ddb_cache_get(f"overpass:{key[0]}:{key[1]}", settings)
+    if ddb_osm is not None:
+        try:
+            b_list = [TransitHub(**h) for h in ddb_osm.get("buses", [])]
+            m_list = [TransitHub(**h) for h in ddb_osm.get("metros", [])]
+            ttl = max(600.0, float(settings.cache_ttl_seconds))
+            _OVERPASS_CACHE[key] = (now + ttl, b_list, m_list)
+            return b_list, m_list
+        except (TypeError, ValueError):
+            pass
 
     query = (
         f"[out:json][timeout:4];("
@@ -505,6 +552,15 @@ async def fetch_overpass_bus_and_metro(
         return [], []
 
     _OVERPASS_CACHE[key] = (now + max(600.0, float(settings.cache_ttl_seconds)), buses, metros)
+    ddb_cache_put(
+        f"overpass:{key[0]}:{key[1]}",
+        {
+            "buses": [h.__dict__ for h in buses],
+            "metros": [h.__dict__ for h in metros],
+        },
+        max(600, int(settings.cache_ttl_seconds)),
+        settings,
+    )
     return buses, metros
 
 

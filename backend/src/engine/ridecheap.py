@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from math import ceil, floor
 from typing import Literal
 from urllib.parse import quote
 
-from models import RideAppLink, RideCategoryGroup, RideCheapQuote, StopNode
+from models import RideAppLink, RideCategoryGroup, RideCheapQuote, StopNode, WeatherSnapshot
 
 
 @dataclass(frozen=True)
@@ -140,6 +141,47 @@ def _build_deep_link(scheme: str, pickup: StopNode, destination: StopNode) -> st
     )
 
 
+def _weather_terrain_multipliers(
+    vehicle_type: Literal["bike_taxi", "auto", "cab"],
+    weather: WeatherSnapshot | None,
+) -> tuple[float, float]:
+    """Return (duration_multiplier, fare_surge_multiplier) from live weather & terrain."""
+    if weather is None:
+        return 1.0, 1.0
+
+    dur_mult = 1.0
+    surge_mult = 1.0
+    rain = weather.precipitation_mm
+    if rain >= 8.0:
+        dur_mult += 0.25 if vehicle_type == "bike_taxi" else 0.16
+        surge_mult += 0.20 if vehicle_type == "cab" else 0.14
+    elif rain >= 1.0:
+        dur_mult += 0.15 if vehicle_type == "bike_taxi" else 0.09
+        surge_mult += 0.12 if vehicle_type == "cab" else 0.08
+
+    if weather.visibility_m < 400:
+        dur_mult += 0.18
+    elif weather.visibility_m < 1200:
+        dur_mult += 0.09
+
+    if weather.terrain_grade_pct >= 2.5 or weather.elevation_gain_m >= 180.0:
+        dur_mult += 0.08 if vehicle_type != "cab" else 0.05
+
+    return dur_mult, surge_mult
+
+
+def _time_of_day_surge(depart_dt: datetime | None) -> float:
+    """Apply realistic peak-hour (8:30-10:30, 17:30-20:30) and late-night surge."""
+    if depart_dt is None:
+        return 1.0
+    hm = depart_dt.hour * 60 + depart_dt.minute
+    if depart_dt.hour >= 23 or depart_dt.hour < 5:
+        return 1.22
+    if depart_dt.weekday() < 5 and ((510 <= hm <= 630) or (1050 <= hm <= 1230)):
+        return 1.12
+    return 1.0
+
+
 def estimate_ridecheap_quotes(
     pickup: StopNode,
     destination: StopNode,
@@ -147,8 +189,12 @@ def estimate_ridecheap_quotes(
     traffic_duration_min: float,
     luggage_mode: bool = False,
     night_safety: bool = False,
+    weather: WeatherSnapshot | None = None,
+    toll_inr: float = 0.0,
+    depart_dt: datetime | None = None,
 ) -> list[RideCheapQuote]:
-    """Generate transparent tariff-adjusted quotes sorted cheapest-first."""
+    """Generate transparent weather-, terrain-, toll-, and time-adjusted quotes."""
+    tod_surge = _time_of_day_surge(depart_dt)
     quotes: list[RideCheapQuote] = []
     for model in _TARIFF_MODELS:
         is_bike = model.vehicle_type == "bike_taxi"
@@ -157,8 +203,16 @@ def estimate_ridecheap_quotes(
         if (luggage_mode and not luggage_friendly) or (night_safety and not night_safe):
             continue
 
-        est_duration = round(max(6.0, traffic_duration_min * model.speed_factor), 1)
-        raw_fare = model.base_fare + (distance_km * model.per_km) + (est_duration * model.per_min)
+        env_dur_mult, env_surge_mult = _weather_terrain_multipliers(model.vehicle_type, weather)
+        est_duration = round(
+            max(6.0, traffic_duration_min * model.speed_factor * env_dur_mult), 1
+        )
+        toll_add = toll_inr if (toll_inr > 0 and model.vehicle_type == "cab") else 0.0
+        raw_fare = (
+            (model.base_fare + (distance_km * model.per_km) + (est_duration * model.per_min))
+            * env_surge_mult
+            * tod_surge
+        ) + toll_add
         est_fare = round(max(model.min_fare, raw_fare))
         low_band = round(max(model.min_fare, est_fare * 0.9))
         high_band = round(est_fare * 1.15)

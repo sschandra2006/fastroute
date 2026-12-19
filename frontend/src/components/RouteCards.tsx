@@ -1,9 +1,11 @@
+import { useEffect, useState } from "react";
 import {
   Bike,
   Bus,
   BusFront,
   Car,
   ChevronRight,
+  Footprints,
   GitBranch,
   Plane,
   Ship,
@@ -12,6 +14,8 @@ import {
 } from "lucide-react";
 import { formatCostRange, formatDurationRange } from "../lib/api";
 import type { RouteOption } from "../types/api";
+
+type ModeFilter = "all" | "train" | "bus" | "airplane" | "metro" | "car";
 
 interface RouteCardsProps {
   routes: RouteOption[];
@@ -27,9 +31,18 @@ function VehicleIcon({ route }: { route: RouteOption }) {
   if (route.primary_mode === "ship") return <Ship className="h-5 w-5 text-cyan-700" />;
   if (route.primary_mode === "car") return <Car className="h-5 w-5 text-slate-700" />;
   if (route.primary_mode === "ridecheap") return <Bike className="h-5 w-5 text-green-700" />;
+  if (route.hops.every((h) => h.mode === "walk"))
+    return <Footprints className="h-5 w-5 text-slate-700" />;
   if (route.strategy === "split_lateral") return <GitBranch className="h-5 w-5 text-slate-700" />;
   if (route.strategy === "usual_trunk") return <BusFront className="h-5 w-5 text-slate-700" />;
   return <Bus className="h-5 w-5 text-green-700" />;
+}
+
+function matchesModeFilter(route: RouteOption, filter: ModeFilter): boolean {
+  if (filter === "all") return true;
+  if (filter === "train") return route.primary_mode === "train" || route.primary_mode === "mmts";
+  if (filter === "car") return route.primary_mode === "car" || route.primary_mode === "ridecheap";
+  return route.primary_mode === filter;
 }
 
 export function RouteCards({
@@ -37,6 +50,12 @@ export function RouteCards({
   selectedRouteId,
   onInspectRoute,
 }: RouteCardsProps) {
+  const [modeFilter, setModeFilter] = useState<ModeFilter>("all");
+
+  useEffect(() => {
+    setModeFilter("all");
+  }, [routes]);
+
   const quickestRoute = routes[0];
   const cheapestRoute =
     routes.length > 0
@@ -44,6 +63,20 @@ export function RouteCards({
           r.cost.total_cost_inr < best.cost.total_cost_inr ? r : best,
         )
       : undefined;
+
+  const filterChips: { id: ModeFilter; label: string }[] = [{ id: "all", label: "All" }];
+  if (routes.some((r) => matchesModeFilter(r, "train")))
+    filterChips.push({ id: "train", label: "Train" });
+  if (routes.some((r) => matchesModeFilter(r, "bus")))
+    filterChips.push({ id: "bus", label: "Bus" });
+  if (routes.some((r) => matchesModeFilter(r, "airplane")))
+    filterChips.push({ id: "airplane", label: "Flight" });
+  if (routes.some((r) => matchesModeFilter(r, "metro")))
+    filterChips.push({ id: "metro", label: "Metro" });
+  if (routes.some((r) => matchesModeFilter(r, "car")))
+    filterChips.push({ id: "car", label: "Drive / Ride" });
+
+  const visibleRoutes = routes.filter((r) => matchesModeFilter(r, modeFilter));
 
   return (
     <div>
@@ -67,8 +100,35 @@ export function RouteCards({
           </button>
         </div>
       )}
+      {filterChips.length > 2 && (
+        <div
+          role="tablist"
+          aria-label="Filter routes by mode"
+          className="flex items-center gap-1.5 overflow-x-auto border-b border-slate-100 px-3 py-1.5"
+        >
+          {filterChips.map((chip) => {
+            const active = modeFilter === chip.id;
+            return (
+              <button
+                key={chip.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setModeFilter(chip.id)}
+                className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
+                  active
+                    ? "bg-green-600 text-white"
+                    : "bg-slate-100 text-slate-600 hover:bg-slate-200/70"
+                }`}
+              >
+                {chip.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
       <div className="divide-y divide-slate-100 px-3 py-2">
-      {routes.map((route) => {
+      {visibleRoutes.map((route) => {
         const isSelected = route.id === selectedRouteId;
         const finalArriveWindow = route.hops[route.hops.length - 1]?.arrive_window;
         const maxHopDelay = Math.max(0, ...route.hops.map((h) => h.traffic_delay_min));

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { ArrowUpDown, LocateFixed } from "lucide-react";
+import { ArrowUpDown, Clock, LocateFixed } from "lucide-react";
+import { DepartModal } from "./components/DepartModal";
 import { MapCanvas } from "./components/MapCanvas";
 import { PlaceInput } from "./components/PlaceInput";
 import { RideCheapModal } from "./components/RideCheapModal";
@@ -13,7 +14,7 @@ const DEFAULT_ORIGIN: PlacePoint = {
   name: "Godavarikhani Bus Stand",
   lat: 18.7485,
   lon: 79.5125,
-  address: "TGSRTC Regional Trunk",
+  address: "TGSRTC Regional Bus",
 };
 
 const DEFAULT_DEST: PlacePoint = {
@@ -36,6 +37,10 @@ export function App() {
   const [drawerRouteId, setDrawerRouteId] = useState<string | null>(null);
   const [rideCheapOpen, setRideCheapOpen] = useState(false);
   const [locating, setLocating] = useState(false);
+  const [userLocation, setUserLocation] = useState<{ lat: number; lon: number } | null>(null);
+  const [pinMode, setPinMode] = useState<"from" | "to" | null>(null);
+  const [departureTime, setDepartureTime] = useState<string>("");
+  const [showDepartPicker, setShowDepartPicker] = useState(false);
   const [gpsStatus, setGpsStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -61,6 +66,7 @@ export function App() {
       max_extra_budget: 500,
       luggage_mode: false,
       night_safety: false,
+      departure_time: departureTime || null,
     };
 
     let cancelled = false;
@@ -87,7 +93,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [originPlace, destPlace]);
+  }, [originPlace, destPlace, departureTime]);
 
   const swapStops = () => {
     const prevOrigin = originPlace;
@@ -104,6 +110,7 @@ export function App() {
     setGpsStatus("Finding nearest stop…");
     navigator.geolocation.getCurrentPosition(
       async (pos) => {
+        setUserLocation({ lat: pos.coords.latitude, lon: pos.coords.longitude });
         try {
           const nearest = await fetchNearestStop(pos.coords.latitude, pos.coords.longitude);
           const stop = nearest.nearest_stop.stop;
@@ -153,8 +160,47 @@ export function App() {
       ? (data?.routes.find((r) => r.id === detailRouteId) ?? null)
       : null;
 
+  const fallbackHubRoute =
+    data?.routes.find((r) => (r.drop_ridecheap_groups?.length ?? 0) > 0) ?? null;
+
   const activeDropGroup =
     selectedRoute?.drop_ridecheap_groups?.[0] ?? data?.ridecheap_groups?.[0] ?? null;
+
+  const activeDropHubLabel =
+    selectedRoute?.drop_ridecheap_groups?.length && selectedRoute.drop_stop_name
+      ? selectedRoute.drop_stop_name.split(" (")[0]
+      : fallbackHubRoute?.drop_stop_name
+        ? fallbackHubRoute.drop_stop_name.split(" (")[0]
+        : null;
+
+  const formatChipTime = (iso: string) => {
+    if (!iso) return "Now";
+    const dt = new Date(iso);
+    if (Number.isNaN(dt.getTime())) return iso.slice(11, 16);
+    return dt.toLocaleString("en-IN", {
+      day: "2-digit",
+      month: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: true,
+    });
+  };
+
+  const handleMapPickPin = (lat: number, lon: number) => {
+    const pinned: PlacePoint = {
+      id: "CUSTOM",
+      name: `Pinned (${lat.toFixed(4)}, ${lon.toFixed(4)})`,
+      lat,
+      lon,
+      address: "Map pin",
+    };
+    if (pinMode === "from") {
+      setOriginPlace(pinned);
+    } else if (pinMode === "to") {
+      setDestPlace(pinned);
+    }
+    setPinMode(null);
+  };
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-white text-slate-900 lg:flex-row">
@@ -167,6 +213,9 @@ export function App() {
             selectedRouteId={selectedRouteId}
             focusedHopStep={focusedHopStep}
             navigating={navigating}
+            pinMode={pinMode}
+            onSetPinMode={setPinMode}
+            onMapPickPin={handleMapPickPin}
             onToggleNavigate={() => setNavigating((v) => !v)}
             onSelectHop={setFocusedHopStep}
           />
@@ -190,15 +239,31 @@ export function App() {
             <span className="text-slate-950">Route</span>
           </h1>
 
-          <button
-            type="button"
-            onClick={handleUseMyLocation}
-            disabled={locating}
-            className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
-          >
-            <LocateFixed className="h-3.5 w-3.5 text-green-600" />
-            {locating ? "Locating…" : "Near Me"}
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setShowDepartPicker((v) => !v)}
+              aria-label="Choose departure time"
+              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-semibold transition ${
+                departureTime
+                  ? "border-green-600 bg-green-50 text-green-800"
+                  : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+              }`}
+            >
+              <Clock className="h-3.5 w-3.5 text-green-600" />
+              {formatChipTime(departureTime)}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleUseMyLocation}
+              disabled={locating}
+              className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+            >
+              <LocateFixed className="h-3.5 w-3.5 text-green-600" />
+              {locating ? "Locating…" : "Near Me"}
+            </button>
+          </div>
         </header>
 
         {/* Free-Text Place Search From & To */}
@@ -216,6 +281,7 @@ export function App() {
                 label="From"
                 placeholder="Enter pickup place or stop…"
                 value={originPlace}
+                biasLocation={userLocation}
                 onSelect={setOriginPlace}
               />
               <PlaceInput
@@ -223,6 +289,7 @@ export function App() {
                 label="To"
                 placeholder="Where do you want to go?"
                 value={destPlace}
+                biasLocation={userLocation}
                 onSelect={setDestPlace}
               />
             </div>
@@ -283,7 +350,9 @@ export function App() {
               >
                 {activeDropGroup && (
                   <span className="absolute -top-2.5 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-green-600 px-2 py-0.5 text-[10px] font-semibold text-white">
-                    Drop {formatCostRange(activeDropGroup.fare_range_inr)}
+                    {activeDropHubLabel && activeDropHubLabel !== data.origin.name.split(" (")[0]
+                      ? `Drop (${activeDropHubLabel}) ${formatCostRange(activeDropGroup.fare_range_inr)}`
+                      : `Drop ${formatCostRange(activeDropGroup.fare_range_inr)}`}
                   </span>
                 )}
                 Ride Apps
@@ -327,18 +396,33 @@ export function App() {
       {data &&
         (() => {
           const drawerRoute = data.routes.find((r) => r.id === drawerRouteId) ?? selectedRoute;
-          const liveGroups = drawerRoute?.drop_ridecheap_groups ?? data.ridecheap_groups;
-          const livePickup = drawerRoute?.drop_stop_name ?? data.origin.name;
+          const routeHasDrop = (drawerRoute?.drop_ridecheap_groups?.length ?? 0) > 0;
+          const liveGroups = routeHasDrop
+            ? (drawerRoute?.drop_ridecheap_groups ?? [])
+            : data.ridecheap_groups;
+          const livePickup = routeHasDrop
+            ? (drawerRoute?.drop_stop_name ?? data.origin.name)
+            : (fallbackHubRoute?.drop_stop_name ?? data.origin.name);
+          const isDirectDoorToDoor =
+            livePickup === data.origin.name || drawerRoute?.primary_mode === "ridecheap";
           return (
             <RideCheapModal
               open={rideCheapOpen}
               pickupName={livePickup}
               destinationName={data.destination.name}
+              isDirect={isDirectDoorToDoor}
               groups={liveGroups}
               onClose={() => setRideCheapOpen(false)}
             />
           );
         })()}
+
+      <DepartModal
+        open={showDepartPicker}
+        value={departureTime}
+        onApply={setDepartureTime}
+        onClose={() => setShowDepartPicker(false)}
+      />
     </div>
   );
 }

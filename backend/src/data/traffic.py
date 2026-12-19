@@ -3,15 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import time
 from typing import Any
 
-import boto3
 import httpx
-from botocore.exceptions import BotoCoreError, ClientError
 
 from config import Settings
+from data.aws_location import fetch_aws_routes
+from data.aws_services import ddb_cache_get, ddb_cache_put
 from data.google_maps import LiveRoadRoute, fetch_google_routes
 from data.gtfs_loader import CorridorEdge, CorridorGraph
 from data.multimodal_hubs import dist_km
@@ -22,10 +21,7 @@ _OSRM_CACHE: dict[
     tuple[str, str], tuple[float, float, float, list[tuple[float, float]]]
 ] = {}
 _GOOGLE_LEG_CACHE: dict[tuple[str, str], tuple[float, LiveRoadRoute]] = {}
-
-# Urban corridor legs affected by Secunderabad/Trimulgherry congestion spikes.
-_SEC_CONGESTION_LEGS = {("ALWL", "SEC"), ("SEC", "GDM")}
-_LATERAL_SPILLOVER_FACTOR = 0.25
+_CORRIDOR_SEG_CACHE: dict[str, tuple[float, list[SegmentState]]] = {}
 
 
 def _cache_get(key: str, settings: Settings) -> dict[str, Any] | None:
@@ -33,36 +29,15 @@ def _cache_get(key: str, settings: Settings) -> dict[str, Any] | None:
     cached = _MEMORY_CACHE.get(key)
     if cached and cached[0] > now:
         return cached[1]
-    if not settings.ddb_table:
-        return None
-    try:
-        ddb = boto3.resource("dynamodb", region_name=settings.aws_region).Table(settings.ddb_table)
-        item = ddb.get_item(Key={"pk": key}).get("Item")
-        if item and float(item.get("expires_at", 0)) > now:
-            payload = dict(json.loads(str(item["payload"])))
-            _MEMORY_CACHE[key] = (float(item["expires_at"]), payload)
-            return payload
-    except (BotoCoreError, ClientError, ValueError, KeyError):
-        return None
-    return None
+    payload = ddb_cache_get(key, settings)
+    if payload is not None:
+        _MEMORY_CACHE[key] = (now + settings.cache_ttl_seconds, payload)
+    return payload
 
 
 def _cache_put(key: str, payload: dict[str, Any], settings: Settings) -> None:
-    expires_at = time.time() + settings.cache_ttl_seconds
-    _MEMORY_CACHE[key] = (expires_at, payload)
-    if not settings.ddb_table:
-        return
-    try:
-        ddb = boto3.resource("dynamodb", region_name=settings.aws_region).Table(settings.ddb_table)
-        ddb.put_item(
-            Item={
-                "pk": key,
-                "expires_at": int(expires_at),
-                "payload": json.dumps(payload),
-            }
-        )
-    except (BotoCoreError, ClientError):
-        return
+    _MEMORY_CACHE[key] = (time.time() + settings.cache_ttl_seconds, payload)
+    ddb_cache_put(key, payload, settings.cache_ttl_seconds, settings)
 
 
 def _fallback_geometry(origin: StopNode, dest: StopNode) -> list[tuple[float, float]]:
@@ -194,111 +169,193 @@ async def _fetch_tomtom_leg(
         return None
 
 
-def _apply_simulation(
+def _build_segment(
     edge: CorridorEdge,
     distance_km: float,
     base_duration_min: float,
     live_duration_min: float,
     source: str,
     geometry: list[tuple[float, float]],
-    simulated_delay_min: float,
 ) -> SegmentState:
-    base_delay = max(0.0, live_duration_min - base_duration_min)
-    extra_delay = 0.0
-    final_source = source
-    if simulated_delay_min > 0:
-        final_source = "simulated"
-        if (edge.from_id, edge.to_id) in _SEC_CONGESTION_LEGS:
-            extra_delay = round(simulated_delay_min * 0.55, 1)
-        elif edge.from_id in {"ALWL", "SUCH"} and edge.to_id in {"SUCH", "GDM"}:
-            extra_delay = round(simulated_delay_min * _LATERAL_SPILLOVER_FACTOR * 0.4, 1)
-
-    total_delay = round(base_delay + extra_delay, 1)
-    effective = round(max(live_duration_min, base_duration_min) + extra_delay, 1)
+    delay = round(max(0.0, live_duration_min - base_duration_min), 1)
+    effective = round(max(live_duration_min, base_duration_min), 1)
     return SegmentState(
         from_id=edge.from_id,
         to_id=edge.to_id,
         distance_km=distance_km,
         base_duration_min=base_duration_min,
-        traffic_delay_min=total_delay,
+        traffic_delay_min=delay,
         effective_duration_min=effective,
         geometry=geometry,
-        source=final_source,  # type: ignore[arg-type]
+        source=source,  # type: ignore[arg-type]
     )
+
+
+async def _fetch_aws_edge(
+    edge: CorridorEdge,
+    graph: CorridorGraph,
+    settings: Settings,
+) -> LiveRoadRoute | None:
+    if not settings.aws_use_location:
+        return None
+    origin = graph.stops[edge.from_id]
+    dest = graph.stops[edge.to_id]
+    routes = await fetch_aws_routes(
+        origin.lat, origin.lon, dest.lat, dest.lon, settings, alternatives=False
+    )
+    return routes[0] if routes else None
+
+
+def _road_provider_order(settings: Settings) -> tuple[str, str]:
+    if settings.routing_provider_priority == "aws":
+        return ("aws", "google")
+    return ("google", "aws")
+
+
+async def _fetch_tomtom_pair(
+    client: httpx.AsyncClient,
+    origin_lat: float,
+    origin_lon: float,
+    dest_lat: float,
+    dest_lon: float,
+    settings: Settings,
+) -> LiveRoadRoute | None:
+    if not settings.tomtom_api_key:
+        return None
+    url = (
+        f"https://api.tomtom.com/routing/1/calculateRoute/"
+        f"{origin_lat},{origin_lon}:{dest_lat},{dest_lon}/json"
+    )
+    try:
+        resp = await client.get(
+            url,
+            params={"key": settings.tomtom_api_key, "traffic": "true", "travelMode": "car"},
+        )
+        resp.raise_for_status()
+        route = resp.json()["routes"][0]
+        summary = route["summary"]
+        dist_val = round(float(summary["lengthInMeters"]) / 1000.0, 2)
+        dur_min = round(float(summary["travelTimeInSeconds"]) / 60.0, 1)
+        no_traf_sec = float(summary.get("noTrafficTravelTimeInSeconds") or 0.0)
+        static_min = round(no_traf_sec / 60.0, 1) if no_traf_sec > 0 else dur_min
+        leg_points = route.get("legs", [{}])[0].get("points", [])
+        pts = [
+            (round(float(p["latitude"]), 5), round(float(p["longitude"]), 5))
+            for p in leg_points
+        ]
+        if dist_val > 0 and dur_min > 0 and len(pts) >= 2:
+            return LiveRoadRoute(
+                distance_km=dist_val,
+                live_duration_min=dur_min,
+                static_duration_min=min(dur_min, static_min),
+                points=pts,
+                summary="TomTom Live Traffic Route",
+                source="tomtom_live",
+            )
+    except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError):
+        return None
+    return None
 
 
 async def fetch_corridor_segments(
     graph: CorridorGraph,
     settings: Settings,
-    simulated_delay_min: float = 0.0,
 ) -> list[SegmentState]:
-    """Return road-snapped segments using Google Routes API -> TomTom -> OSRM."""
+    """Return live road-snapped segments respecting routing_provider_priority."""
+    now = time.time()
+    cache_key = (
+        f"{settings.routing_provider_priority}:{settings.aws_use_location}:"
+        f"{bool(settings.google_maps_api_key)}:{bool(settings.tomtom_api_key)}:{len(graph.edges)}"
+    )
+    cached_segs = _CORRIDOR_SEG_CACHE.get(cache_key)
+    if cached_segs and cached_segs[0] > now:
+        return cached_segs[1]
+
     edges = list(graph.edges.values())
-    google_results: list[LiveRoadRoute | None] = [None] * len(edges)
+    primary_results: list[LiveRoadRoute | None] = [None] * len(edges)
     tomtom_results: list[tuple[float, float, str, list[tuple[float, float]] | None] | None] = [
         None
     ] * len(edges)
 
     async with httpx.AsyncClient(timeout=settings.http_timeout_seconds) as client:
-        if settings.google_maps_api_key:
-            google_results = list(
-                await asyncio.gather(
-                    *[_fetch_google_edge(client, edge, graph, settings) for edge in edges]
+        for prov in _road_provider_order(settings):
+            if any(r is not None for r in primary_results):
+                break
+            if prov == "google" and settings.google_maps_api_key:
+                primary_results = list(
+                    await asyncio.gather(
+                        *[_fetch_google_edge(client, edge, graph, settings) for edge in edges]
+                    )
                 )
-            )
-        elif settings.tomtom_api_key:
+            elif prov == "aws" and settings.aws_use_location:
+                primary_results = list(
+                    await asyncio.gather(
+                        *[_fetch_aws_edge(edge, graph, settings) for edge in edges]
+                    )
+                )
+
+        if not any(r is not None for r in primary_results) and settings.tomtom_api_key:
             tomtom_results = list(
                 await asyncio.gather(
                     *[_fetch_tomtom_leg(client, edge, graph, settings) for edge in edges]
                 )
             )
-        osrm_results = list(
-            await asyncio.gather(
-                *[_fetch_osrm_leg(client, edge, graph, settings) for edge in edges]
+
+        need_osrm = [
+            idx
+            for idx, (p_res, tt_res) in enumerate(
+                zip(primary_results, tomtom_results, strict=True)
             )
-        )
+            if p_res is None and (tt_res is None or tt_res[3] is None)
+        ]
+        osrm_by_idx: dict[int, tuple[float, float, list[tuple[float, float]], str]] = {}
+        if need_osrm:
+            osrm_fetched = await asyncio.gather(
+                *[_fetch_osrm_leg(client, edges[idx], graph, settings) for idx in need_osrm]
+            )
+            osrm_by_idx = dict(zip(need_osrm, osrm_fetched, strict=True))
 
     segments: list[SegmentState] = []
-    for edge, g_res, tt_res, (osrm_dist, osrm_dur, osrm_geom, osrm_src) in zip(
-        edges, google_results, tomtom_results, osrm_results, strict=True
+    for idx, (edge, p_res, tt_res) in enumerate(
+        zip(edges, primary_results, tomtom_results, strict=True)
     ):
-        if g_res is not None:
+        if p_res is not None:
             segments.append(
-                _apply_simulation(
+                _build_segment(
                     edge,
-                    g_res.distance_km,
-                    g_res.static_duration_min,
-                    g_res.live_duration_min,
-                    "google_routes_live",
-                    g_res.points,
-                    simulated_delay_min,
+                    p_res.distance_km,
+                    p_res.static_duration_min,
+                    p_res.live_duration_min,
+                    p_res.source,
+                    p_res.points,
                 )
             )
         elif tt_res is not None:
             dist_km, dur_min, src, tomtom_geom = tt_res
+            fallback_geom = osrm_by_idx[idx][2] if idx in osrm_by_idx else []
             segments.append(
-                _apply_simulation(
+                _build_segment(
                     edge,
                     dist_km,
                     edge.base_duration_min,
                     dur_min,
                     src,
-                    tomtom_geom or osrm_geom,
-                    simulated_delay_min,
+                    tomtom_geom or fallback_geom,
                 )
             )
         else:
+            osrm_dist, osrm_dur, osrm_geom, osrm_src = osrm_by_idx[idx]
             segments.append(
-                _apply_simulation(
+                _build_segment(
                     edge,
                     osrm_dist,
                     edge.base_duration_min,
                     osrm_dur,
                     osrm_src,
                     osrm_geom,
-                    simulated_delay_min,
                 )
             )
+    _CORRIDOR_SEG_CACHE[cache_key] = (now + settings.cache_ttl_seconds, segments)
     return segments
 
 
@@ -309,18 +366,56 @@ async def fetch_live_pair_routes(
 ) -> list[LiveRoadRoute]:
     """Fetch real-time road route alternatives between any two arbitrary coordinates."""
     async with httpx.AsyncClient(timeout=settings.http_timeout_seconds) as client:
-        if settings.google_maps_api_key:
-            google_routes = await fetch_google_routes(
-                client,
-                origin.lat,
-                origin.lon,
-                dest.lat,
-                dest.lon,
-                settings.google_maps_api_key,
-                alternatives=True,
-            )
-            if google_routes:
-                return google_routes
+        for prov in _road_provider_order(settings):
+            if prov == "google" and settings.google_maps_api_key:
+                google_routes = await fetch_google_routes(
+                    client,
+                    origin.lat,
+                    origin.lon,
+                    dest.lat,
+                    dest.lon,
+                    settings.google_maps_api_key,
+                    alternatives=True,
+                )
+                if google_routes:
+                    return google_routes
+            elif prov == "aws" and settings.aws_use_location:
+                aws_routes = await fetch_aws_routes(
+                    origin.lat,
+                    origin.lon,
+                    dest.lat,
+                    dest.lon,
+                    settings,
+                    alternatives=True,
+                )
+                if aws_routes:
+                    if (
+                        aws_routes[0].distance_km >= 45.0
+                        and aws_routes[0].toll_inr == 0.0
+                        and settings.google_maps_api_key
+                    ):
+                        g_toll_chk = await fetch_google_routes(
+                            client,
+                            origin.lat,
+                            origin.lon,
+                            dest.lat,
+                            dest.lon,
+                            settings.google_maps_api_key,
+                            alternatives=False,
+                        )
+                        if g_toll_chk and g_toll_chk[0].toll_inr > 0:
+                            from dataclasses import replace
+
+                            aws_routes[0] = replace(
+                                aws_routes[0], toll_inr=g_toll_chk[0].toll_inr
+                            )
+                    return aws_routes
+
+        tomtom_rt = await _fetch_tomtom_pair(
+            client, origin.lat, origin.lon, dest.lat, dest.lon, settings
+        )
+        if tomtom_rt is not None:
+            return [tomtom_rt]
 
         url = (
             f"https://router.project-osrm.org/route/v1/driving/"
@@ -389,14 +484,47 @@ async def _fetch_single_road_pair(
     if cached and cached[0] > now and cached[1].distance_km >= min_physical_km:
         return cached[1]
 
-    if settings.google_maps_api_key:
-        g_routes = await fetch_google_routes(
-            client, a_lat, a_lon, b_lat, b_lon, settings.google_maps_api_key
-        )
-        valid_g = [r for r in g_routes if r.distance_km >= min_physical_km]
-        if valid_g:
-            _PAIR_CACHE[key] = (now + settings.cache_ttl_seconds, valid_g[0])
-            return valid_g[0]
+    ddb_pair = await asyncio.to_thread(
+        ddb_cache_get, f"pair:{key[0]}:{key[1]}:{key[2]}:{key[3]}", settings
+    )
+    if ddb_pair is not None:
+        try:
+            loaded = LiveRoadRoute(
+                distance_km=float(ddb_pair["distance_km"]),
+                live_duration_min=float(ddb_pair["live_duration_min"]),
+                static_duration_min=float(ddb_pair["static_duration_min"]),
+                points=[(float(p[0]), float(p[1])) for p in ddb_pair["points"]],
+                summary=str(ddb_pair["summary"]),
+                source=str(ddb_pair["source"]),
+                toll_inr=float(ddb_pair.get("toll_inr", 0.0)),
+            )
+            if loaded.distance_km >= min_physical_km:
+                _PAIR_CACHE[key] = (now + settings.cache_ttl_seconds, loaded)
+                return loaded
+        except (KeyError, TypeError, ValueError):
+            pass
+
+    for prov in _road_provider_order(settings):
+        if prov == "google" and settings.google_maps_api_key:
+            g_routes = await fetch_google_routes(
+                client, a_lat, a_lon, b_lat, b_lon, settings.google_maps_api_key
+            )
+            valid_g = [r for r in g_routes if r.distance_km >= min_physical_km]
+            if valid_g:
+                _PAIR_CACHE[key] = (now + settings.cache_ttl_seconds, valid_g[0])
+                return valid_g[0]
+        elif prov == "aws" and settings.aws_use_location:
+            try:
+                aws_r = await asyncio.wait_for(
+                    fetch_aws_routes(a_lat, a_lon, b_lat, b_lon, settings),
+                    timeout=3.5,
+                )
+            except TimeoutError:
+                aws_r = []
+            valid_a = [r for r in aws_r if r.distance_km >= min_physical_km]
+            if valid_a:
+                _PAIR_CACHE[key] = (now + settings.cache_ttl_seconds, valid_a[0])
+                return valid_a[0]
 
     url = f"https://router.project-osrm.org/route/v1/driving/{a_lon},{a_lat};{b_lon},{b_lat}"
     try:
@@ -417,6 +545,20 @@ async def _fetch_single_road_pair(
                 source="osrm_road_live",
             )
             _PAIR_CACHE[key] = (now + settings.cache_ttl_seconds, res)
+            await asyncio.to_thread(
+                ddb_cache_put,
+                f"pair:{key[0]}:{key[1]}:{key[2]}:{key[3]}",
+                {
+                    "distance_km": res.distance_km,
+                    "live_duration_min": res.live_duration_min,
+                    "static_duration_min": res.static_duration_min,
+                    "points": res.points,
+                    "summary": res.summary,
+                    "source": res.source,
+                },
+                settings.cache_ttl_seconds,
+                settings,
+            )
             return res
     except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError):
         pass
@@ -469,6 +611,6 @@ async def fetch_live_transit_routes(
             dest.lat,
             dest.lon,
             settings.google_maps_api_key,
-            alternatives=False,
+            alternatives=True,
             travel_mode="TRANSIT",
         )

@@ -155,8 +155,6 @@ def test_optimize_and_journey_evaluate_endpoints() -> None:
         "trunk_ticket_paid": 430,
         "mahalakshmi_eligible": False,
         "max_extra_budget": 250,
-        "simulated_fog_level": "dense",
-        "simulated_traffic_delay_min": 40,
     }
     resp = client.post("/optimize", json=payload)
     assert resp.status_code == 200
@@ -173,8 +171,8 @@ def test_optimize_and_journey_evaluate_endpoints() -> None:
     )
     assert len(data["ridecheap_groups"]) == 3
     assert "Regional Bus/Rail/Air Tariff Bands" in data["data_sources"]
-    assert data["switch_decision"]["should_switch"] is True
-    assert data["switch_decision"]["recommended_stop_id"] == "ALWL"
+    assert data["weather"]["source"] in {"google_weather", "open_meteo", "baseline_fallback"}
+    assert all(seg["source"] != "simulated" for seg in data["segments"])
 
     # Dynamic From -> To test (Alwal -> Gandimaisamma)
     alwl_resp = client.post(
@@ -190,7 +188,12 @@ def test_optimize_and_journey_evaluate_endpoints() -> None:
 
     eval_resp = client.post("/journey/evaluate", json=payload)
     assert eval_resp.status_code == 200
-    assert eval_resp.json()["weather"]["fog_risk"] == "dense_fog"
+    assert eval_resp.json()["weather"]["fog_risk"] in {
+        "clear",
+        "haze",
+        "moderate_fog",
+        "dense_fog",
+    }
 
 
 def test_reverse_journey_gdm_to_gdk_pricing_is_realistic() -> None:
@@ -221,7 +224,7 @@ def test_nearest_stops_geolocation_endpoint() -> None:
 def test_ridecheap_endpoint() -> None:
     resp = client.post(
         "/ridecheap",
-        json={"pickup_id": "ALWL", "destination_id": "GDM", "simulated_traffic_delay_min": 15},
+        json={"pickup_id": "ALWL", "destination_id": "GDM"},
     )
     assert resp.status_code == 200
     data = resp.json()

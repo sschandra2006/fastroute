@@ -7,6 +7,7 @@ interface PlaceInputProps {
   label: string;
   placeholder: string;
   value: PlacePoint;
+  biasLocation?: { lat: number; lon: number } | null;
   onSelect: (place: PlacePoint) => void;
 }
 
@@ -15,6 +16,7 @@ export function PlaceInput({
   label,
   placeholder,
   value,
+  biasLocation,
   onSelect,
 }: PlaceInputProps) {
   const [text, setText] = useState(value.name);
@@ -43,13 +45,13 @@ export function PlaceInput({
     const query = trimmed === value.name && value.id !== "CUSTOM" ? "" : trimmed;
     const timer = window.setTimeout(() => {
       setLoading(true);
-      searchPlaces(query)
+      searchPlaces(query, biasLocation ?? undefined)
         .then((res) => setResults(res.results))
         .catch(() => setResults([]))
         .finally(() => setLoading(false));
     }, 180);
     return () => window.clearTimeout(timer);
-  }, [text, open, value.name, value.id]);
+  }, [text, open, value.name, value.id, biasLocation]);
 
   return (
     <div ref={wrapRef} className="relative flex items-center px-3 py-1.5">
