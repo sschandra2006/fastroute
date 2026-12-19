@@ -479,14 +479,30 @@ def find_real_trains_between(
                 for k in range(best_i, best_j + 1)
             ]
             if len(sub) >= 2:
-                seg_ratio = (best_j - best_i) / max(1, len(pts_raw) - 1)
-                full_km = float(row["km"]) or direct * 1.15  # type: ignore[arg-type]
+                cum_km = 0.0
+                seg_km = 0.0
+                for k in range(1, len(pts_raw)):
+                    d_step = dist_km(
+                        float(pts_raw[k - 1][0]),
+                        float(pts_raw[k - 1][1]),
+                        float(pts_raw[k][0]),
+                        float(pts_raw[k][1]),
+                    )
+                    cum_km += d_step
+                    if best_i < k <= best_j:
+                        seg_km += d_step
+                seg_ratio = (
+                    seg_km / cum_km
+                    if cum_km > 0.1
+                    else (best_j - best_i) / max(1, len(pts_raw) - 1)
+                )
+                full_km = float(row["km"]) or max(cum_km, direct * 1.15)  # type: ignore[arg-type]
                 full_dur = float(row["dur"]) or max(45.0, (full_km / 60.0) * 60.0)  # type: ignore[arg-type]
                 est_km = round(max(direct * 1.02, full_km * seg_ratio), 1)
                 est_dur = round(max(45.0, full_dur * seg_ratio), 1)
                 dep_str = str(row["dep"])
                 wait_pen = 0.0
-                if depart_dt is not None:
+                if depart_dt is not None and a_code and fc == a_code:
                     w = minutes_until_departure(dep_str, depart_dt)
                     if w is not None:
                         wait_pen = w * 0.65

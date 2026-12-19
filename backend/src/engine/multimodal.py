@@ -481,6 +481,8 @@ def _build_hub_chain_option(
         )
     )
 
+    first_dur = (first[0].wait_min + first[0].duration_min) if first is not None else 0.0
+    last_mile_dt = base_dt + timedelta(minutes=first_dur + core_wait_min + core_dur_min)
     last = _feeder_leg(
         node_b,
         dest_node,
@@ -490,7 +492,7 @@ def _build_hub_chain_option(
         req.night_safety,
         road_legs,
         weather=weather,
-        depart_dt=base_dt,
+        depart_dt=last_mile_dt,
     )
     if last is not None:
         legs.append(last[0])
@@ -588,7 +590,12 @@ def add_multimodal_options(
     if direct_km <= 55.0:
         m_a = nearest_hub(origin_node.lat, origin_node.lon, m_hubs, 18.0)
         m_b = nearest_hub(dest_node.lat, dest_node.lon, m_hubs, 18.0)
-        if m_a and m_b and m_a[0].id != m_b[0].id:
+        if (
+            m_a
+            and m_b
+            and m_a[0].id != m_b[0].id
+            and _metro_brand(m_a[0].id) == _metro_brand(m_b[0].id)
+        ):
             m_km = dist_km(m_a[0].lat, m_a[0].lon, m_b[0].lat, m_b[0].lon)
             if 1.5 <= m_km <= 55.0:
                 brand = _metro_brand(m_a[0].id)
@@ -694,33 +701,31 @@ def add_multimodal_options(
                 limit=4,
                 depart_dt=station_arr_dt,
             )
-            train_entries = real_trains[:3] if real_trains else [None]
+            # Only emit train routes backed by actual DataMeet timetable entries.
+            # Never fabricate a direct train when no scheduled service connects A -> B.
+            train_entries = real_trains[:3]
             for t_idx, mt in enumerate(train_entries):
-                rail_km = (
-                    mt.distance_km
-                    if mt
-                    else round(dist_km(r_a[0].lat, r_a[0].lon, r_b[0].lat, r_b[0].lon) * 1.15, 1)
-                )
+                rail_km = mt.distance_km
                 if rail_km < 25.0:
                     continue
-                low_r, high_r = _estimate_train_fare_band(rail_km, mt.train_type if mt else "")
-                t_dur = mt.duration_min if mt else round(max(45.0, (rail_km / 62.0) * 60.0), 1)
-                t_wait = _rail_wait_min(mt.departure if mt else None, station_arr_dt, 35.0)
-                t_label = (
-                    f"{mt.name} #{mt.number} ({r_a[0].code} → {r_b[0].code})"
-                    if mt
-                    else f"Indian Railways ({r_a[0].code} → {r_b[0].code} · SL/3A est.)"
+                is_origin_start = mt.from_code == r_a[0].code
+                low_r, high_r = _estimate_train_fare_band(rail_km, mt.train_type)
+                t_dur = mt.duration_min
+                t_wait = (
+                    _rail_wait_min(mt.departure, station_arr_dt, 35.0)
+                    if is_origin_start
+                    else 35.0
                 )
-                t_title = (
-                    f"Express Train ({r_a[0].code} → {r_b[0].code}) · #{mt.number}"
-                    if mt
-                    else f"Express Train ({r_a[0].code} → {r_b[0].code})"
-                )
+                t_label = f"{mt.name} #{mt.number} ({r_a[0].code} → {r_b[0].code})"
+                t_title = f"Express Train ({r_a[0].code} → {r_b[0].code}) · #{mt.number}"
                 t_note = (
                     f"DataMeet Rail timetable #{mt.number} ({mt.from_code}→{mt.to_code}, "
                     f"{mt.departure}–{mt.arrival}) + station transfers."
-                    if mt
-                    else "Estimated rail tariff range (SL to 3A) + station transfers."
+                    if is_origin_start and mt.to_code == r_b[0].code
+                    else (
+                        f"DataMeet Rail #{mt.number} ({mt.from_code}→{mt.to_code} corridor) — "
+                        f"verify exact halt & departure time at {r_a[0].code} on IRCTC/NTES."
+                    )
                 )
                 opt_id = "express_train" if t_idx == 0 else f"express_train_alt_{t_idx}"
                 opt, st = _build_hub_chain_option(
@@ -742,37 +747,33 @@ def add_multimodal_options(
                     base_dt,
                     legs_map,
                     t_note,
-                    core_points=mt.points if mt else None,
-                    data_authenticity="Open Dataset Timetable" if mt else "Hub-Anchored Estimate",
+                    core_points=mt.points,
+                    data_authenticity="Open Dataset Timetable",
                     weather=weather,
                 )
                 opts.append(opt)
                 extra_stops.extend(st)
 
-            # Composite Metro + Express Train path when origin has Metro access to the rail hub
+            # Composite Metro + Express Train path only when a real train exists
             m_orig = nearest_hub(origin_node.lat, origin_node.lon, m_hubs, 15.0)
             m_rail = nearest_hub(r_a[0].lat, r_a[0].lon, m_hubs, 6.0)
-            if m_orig and m_rail and m_orig[0].id != m_rail[0].id:
+            if (
+                train_entries
+                and m_orig
+                and m_rail
+                and m_orig[0].id != m_rail[0].id
+                and _metro_brand(m_orig[0].id) == _metro_brand(m_rail[0].id)
+            ):
                 mt0 = train_entries[0]
-                rail_km0 = (
-                    mt0.distance_km
-                    if mt0
-                    else round(dist_km(r_a[0].lat, r_a[0].lon, r_b[0].lat, r_b[0].lon) * 1.15, 1)
-                )
+                rail_km0 = mt0.distance_km
                 if rail_km0 >= 60.0:
                     m_km0 = max(
                         2.0,
                         dist_km(m_orig[0].lat, m_orig[0].lon, m_rail[0].lat, m_rail[0].lon),
                     )
                     m_fare0 = float(min(60, max(15, round(10 + m_km0 * 2.5))))
-                    low_r0, high_r0 = _estimate_train_fare_band(
-                        rail_km0, mt0.train_type if mt0 else ""
-                    )
-                    r_dur0 = (
-                        mt0.duration_min
-                        if mt0
-                        else round(max(45.0, (rail_km0 / 62.0) * 60.0), 1)
-                    )
+                    low_r0, high_r0 = _estimate_train_fare_band(rail_km0, mt0.train_type)
+                    r_dur0 = mt0.duration_min
                     n_m_o, n_m_r = hub_to_stop(m_orig[0]), hub_to_stop(m_rail[0])
                     n_r_a, n_r_b = hub_to_stop(r_a[0]), hub_to_stop(r_b[0])
                     c_legs: list[LegSpec] = []
@@ -805,15 +806,11 @@ def add_multimodal_options(
                             _metro_corridor_polyline(m_orig[0], m_rail[0], m_hubs),
                         )
                     )
-                    mt_title = (
-                        f"{mt0.name} #{mt0.number}"
-                        if mt0
-                        else f"Train ({r_a[0].code} → {r_b[0].code})"
-                    )
-                    mt_pts = (
-                        mt0.points
-                        if mt0
-                        else arc_points(n_r_a.lat, n_r_a.lon, n_r_b.lat, n_r_b.lon, 24)
+                    mt_title = f"{mt0.name} #{mt0.number}"
+                    mt0_wait = (
+                        _rail_wait_min(mt0.departure, station_arr_dt, 25.0)
+                        if mt0.from_code == r_a[0].code
+                        else 30.0
                     )
                     c_legs.append(
                         LegSpec(
@@ -824,12 +821,19 @@ def add_multimodal_options(
                             rail_km0,
                             r_dur0,
                             0.0,
-                            _rail_wait_min(mt0.departure if mt0 else None, station_arr_dt, 25.0),
+                            mt0_wait,
                             10,
                             float(round((low_r0 + high_r0) / 2.0)),
                             (low_r0, high_r0),
-                            mt_pts,
+                            mt0.points,
                         )
+                    )
+                    arr_after_rail = base_dt + timedelta(
+                        minutes=(f_m[0].wait_min + f_m[0].duration_min if f_m else 0.0)
+                        + 5.0
+                        + max(8.0, m_km0 * 1.9)
+                        + mt0_wait
+                        + r_dur0
                     )
                     f_d = _feeder_leg(
                         n_r_b,
@@ -840,7 +844,7 @@ def add_multimodal_options(
                         req.night_safety,
                         legs_map,
                         weather=weather,
-                        depart_dt=base_dt,
+                        depart_dt=arr_after_rail,
                     )
                     if f_d is not None:
                         c_legs.append(f_d[0])
@@ -849,9 +853,6 @@ def add_multimodal_options(
                     )
                     mt_name = (
                         f"Metro + Train ({m_orig[0].code} → {r_a[0].code} → {r_b[0].code})"
-                    )
-                    mt_auth: Literal["Open Dataset Timetable", "Hub-Anchored Estimate"] = (
-                        "Open Dataset Timetable" if mt0 else "Hub-Anchored Estimate"
                     )
                     opts.append(
                         RouteOption(
@@ -868,7 +869,7 @@ def add_multimodal_options(
                             catch_probability=0.90,
                             cost=build_cost_breakdown(0.0, ccl, req.mahalakshmi_eligible, cob),
                             hops=chops,
-                            data_authenticity=mt_auth,
+                            data_authenticity="Open Dataset Timetable",
                             notes="Uses traffic-free city Metro to reach the rail terminus.",
                         )
                     )
@@ -890,22 +891,20 @@ def add_multimodal_options(
                     r_gw.code,
                     depart_dt=station_arr_dt,
                 )
-                mt_gw = mt_gw_list[0] if mt_gw_list else None
-                gw_km = (
-                    mt_gw.distance_km
-                    if mt_gw
-                    else round(dist_km(r_a[0].lat, r_a[0].lon, r_gw.lat, r_gw.lon) * 1.15, 1)
-                )
+                if not mt_gw_list:
+                    continue
+                mt_gw = mt_gw_list[0]
+                gw_km = mt_gw.distance_km
                 if gw_km < 60.0:
                     continue
-                low_g = round(max(110.0, gw_km * 0.45))
-                high_g = round(max(low_g + 120.0, gw_km * 1.45))
-                gw_dur = mt_gw.duration_min if mt_gw else round(max(50.0, (gw_km / 65.0) * 60.0), 1)
-                gw_lbl = (
-                    f"{mt_gw.name} #{mt_gw.number} ({r_a[0].code} → {r_gw.code})"
-                    if mt_gw
-                    else f"Superfast Rail ({r_a[0].code} → {r_gw.code} · SL/3A)"
+                low_g, high_g = _estimate_train_fare_band(gw_km, mt_gw.train_type)
+                gw_dur = mt_gw.duration_min
+                gw_wait = (
+                    _rail_wait_min(mt_gw.departure, station_arr_dt, 30.0)
+                    if mt_gw.from_code == r_a[0].code
+                    else 35.0
                 )
+                gw_lbl = f"{mt_gw.name} #{mt_gw.number} ({r_a[0].code} → {r_gw.code})"
                 opt_g, st_g = _build_hub_chain_option(
                     f"rail_gateway_{r_gw.code.lower()}",
                     f"Train + Bus via {r_gw.name.split(' (')[0]} ({r_a[0].code} → {r_gw.code})",
@@ -918,17 +917,19 @@ def add_multimodal_options(
                     gw_lbl,
                     gw_km,
                     gw_dur,
-                    30.0,
+                    gw_wait,
                     float(round((low_g + high_g) / 2.0)),
                     (float(low_g), float(high_g)),
                     req,
                     base_dt,
                     legs_map,
-                    f"Rail corridor to {r_gw.name} + onward express bus/cab.",
-                    core_points=mt_gw.points if mt_gw else None,
-                    data_authenticity=(
-                        "Open Dataset Timetable" if mt_gw else "Hub-Anchored Estimate"
+                    (
+                        f"DataMeet Rail #{mt_gw.number} ({mt_gw.from_code}→{mt_gw.to_code}) "
+                        f"to {r_gw.name} + onward road transfer."
                     ),
+                    core_points=mt_gw.points,
+                    data_authenticity="Open Dataset Timetable",
+                    weather=weather,
                 )
                 opts.append(opt_g)
                 extra_stops.extend(st_g)
@@ -958,12 +959,18 @@ def add_multimodal_options(
             air_km = round(dist_km(a_a[0].lat, a_a[0].lon, a_b[0].lat, a_b[0].lon), 1)
             if air_km >= 180.0:
                 added_air_pair = (a_a[0].id, a_b[0].id)
-                f_list = flights_map.get((a_a[0].code, a_b[0].code), [])
-                ranked_flights: list[tuple[LiveFlightOffer | None, float]] = (
-                    [(o, w) for o, w in _rank_flights_for_time(f_list, base_dt)[:3]]
-                    if f_list
-                    else [(None, 90.0)]
-                )
+                pair_key = (a_a[0].code, a_b[0].code)
+                api_queried = pair_key in flights_map
+                f_list = flights_map.get(pair_key, [])
+                ranked_flights: list[tuple[LiveFlightOffer | None, float]]
+                if f_list:
+                    ranked_flights = [
+                        (o, w) for o, w in _rank_flights_for_time(f_list, base_dt)[:3]
+                    ]
+                elif not api_queried:
+                    ranked_flights = [(None, 90.0)]
+                else:
+                    ranked_flights = []
                 for f_idx, (live_f, f_wait) in enumerate(ranked_flights):
                     if live_f is not None:
                         f_dur = live_f.duration_min
@@ -1053,63 +1060,83 @@ def add_multimodal_options(
         if g_a and g_b and g_a[0].id != g_b[0].id and (g_a[0].id, g_b[0].id) != added_air_pair:
             gw_air_km = round(dist_km(g_a[0].lat, g_a[0].lon, g_b[0].lat, g_b[0].lon), 1)
             if gw_air_km >= 180.0:
-                gf_list = flights_map.get((g_a[0].code, g_b[0].code), [])
-                live_gf = gf_list[0] if gf_list else None
-                if live_gf is not None:
-                    g_dur = live_gf.duration_min
-                    if live_gf.price_inr > 0:
-                        g_fare = live_gf.price_inr
-                        g_band = (float(g_fare), float(round(g_fare * 1.15)))
+                gw_pair_key = (g_a[0].code, g_b[0].code)
+                gw_api_queried = gw_pair_key in flights_map
+                gf_list = flights_map.get(gw_pair_key, [])
+                if gf_list or not gw_api_queried:
+                    ranked_gf = _rank_flights_for_time(gf_list, base_dt) if gf_list else []
+                    live_gf, g_wait = ranked_gf[0] if ranked_gf else (None, 90.0)
+                    if live_gf is not None:
+                        g_dur = live_gf.duration_min
+                        if live_gf.price_inr > 0:
+                            g_fare = live_gf.price_inr
+                            g_band = (float(g_fare), float(round(g_fare * 1.15)))
+                        else:
+                            low_ga = round(max(3100.0, 2200.0 + gw_air_km * 1.85))
+                            high_ga = round(low_ga * 1.50)
+                            g_fare = float(round((low_ga + high_ga) / 2.0))
+                            g_band = (float(low_ga), float(high_ga))
+                        g_title = (
+                            f"Flight {live_gf.flight_code} + Express "
+                            f"({g_a[0].code} → {g_b[0].code})"
+                        )
+                        g_lbl = (
+                            f"Live Hub Flight {live_gf.flight_code} ({g_a[0].code} → {g_b[0].code})"
+                        )
+                        g_auth: Literal["Live Airline API", "Hub-Anchored Estimate"] = (
+                            "Live Airline API"
+                        )
                     else:
                         low_ga = round(max(3100.0, 2200.0 + gw_air_km * 1.85))
                         high_ga = round(low_ga * 1.50)
+                        g_dur = round(max(50.0, (gw_air_km / 780.0) * 60.0 + 25.0), 1)
                         g_fare = float(round((low_ga + high_ga) / 2.0))
                         g_band = (float(low_ga), float(high_ga))
-                    g_title = (
-                        f"Flight {live_gf.flight_code} + Express ({g_a[0].code} → {g_b[0].code})"
+                        g_title = f"Flight + Express ({g_a[0].code} → {g_b[0].code})"
+                        g_lbl = f"Hub Flight ({g_a[0].code} → {g_b[0].code} + 90m airport check-in)"
+                        g_auth = "Hub-Anchored Estimate"
+                    opt_ga, st_ga = _build_hub_chain_option(
+                        f"flight_gw_{g_b[0].code.lower()}",
+                        g_title,
+                        "airplane",
+                        "airplane",
+                        origin_node,
+                        g_a[0],
+                        g_b[0],
+                        dest_node,
+                        g_lbl,
+                        gw_air_km,
+                        g_dur,
+                        g_wait,
+                        g_fare,
+                        g_band,
+                        req,
+                        base_dt,
+                        legs_map,
+                        f"Major-airport corridor via {g_b[0].name} + highway shuttle.",
+                        data_authenticity=g_auth,
+                        weather=weather,
                     )
-                    g_lbl = (
-                        f"Live Hub Flight {live_gf.flight_code} ({g_a[0].code} → {g_b[0].code})"
-                    )
-                    g_auth: Literal["Live Airline API", "Hub-Anchored Estimate"] = (
-                        "Live Airline API"
-                    )
-                else:
-                    low_ga = round(max(3100.0, 2200.0 + gw_air_km * 1.85))
-                    high_ga = round(low_ga * 1.50)
-                    g_dur = round(max(50.0, (gw_air_km / 780.0) * 60.0 + 25.0), 1)
-                    g_fare = float(round((low_ga + high_ga) / 2.0))
-                    g_band = (float(low_ga), float(high_ga))
-                    g_title = f"Flight + Express ({g_a[0].code} → {g_b[0].code})"
-                    g_lbl = f"Hub Flight ({g_a[0].code} → {g_b[0].code} + 90m airport check-in)"
-                    g_auth = "Hub-Anchored Estimate"
-                opt_ga, st_ga = _build_hub_chain_option(
-                    f"flight_gw_{g_b[0].code.lower()}",
-                    g_title,
-                    "airplane",
-                    "airplane",
-                    origin_node,
-                    g_a[0],
-                    g_b[0],
-                    dest_node,
-                    g_lbl,
-                    gw_air_km,
-                    g_dur,
-                    90.0,
-                    g_fare,
-                    g_band,
-                    req,
-                    base_dt,
-                    legs_map,
-                    f"Major-airport corridor via {g_b[0].name} + highway shuttle.",
-                    data_authenticity=g_auth,
-                )
-                opts.append(opt_ga)
-                extra_stops.extend(st_ga)
+                    opts.append(opt_ga)
+                    extra_stops.extend(st_ga)
 
+    _real_ferry_pairs: frozenset[frozenset[str]] = frozenset(
+        {
+            frozenset({"S_BOM", "S_MDW"}),
+            frozenset({"S_BOM", "S_GOA"}),
+            frozenset({"S_IXZ", "S_MAA"}),
+            frozenset({"S_IXZ", "S_CCU"}),
+            frozenset({"S_IXZ", "S_VSKP"}),
+        }
+    )
     s_a = nearest_hub(origin_node.lat, origin_node.lon, SHIP_PORTS, 80.0)
     s_b = nearest_hub(dest_node.lat, dest_node.lon, SHIP_PORTS, 80.0)
-    if s_a and s_b and s_a[0].id != s_b[0].id:
+    if (
+        s_a
+        and s_b
+        and s_a[0].id != s_b[0].id
+        and frozenset({s_a[0].id, s_b[0].id}) in _real_ferry_pairs
+    ):
         sea_km = round(dist_km(s_a[0].lat, s_a[0].lon, s_b[0].lat, s_b[0].lon) * 1.15, 1)
         if sea_km >= 15.0:
             low_s = round(max(350.0, sea_km * 4.5))
