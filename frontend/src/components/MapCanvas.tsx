@@ -1,6 +1,15 @@
 import { MapPin, Navigation, Pause, Play, RotateCcw } from "lucide-react";
 import maplibregl from "maplibre-gl";
 import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  VEHICLE_LABELS,
+  buildTrailCoordinates,
+  compileRouteTrack,
+  createVehicle3DLayer,
+  sampleRouteTrack,
+  type Vehicle3DLayerController,
+  type VehicleKind,
+} from "../lib/vehicle3d";
 import type { RouteHop, RouteOption, StopNode } from "../types/api";
 
 interface MapCanvasProps {
@@ -110,6 +119,18 @@ function createVehicleMarkerElement() {
   return el;
 }
 
+function createUserGpsDotElement() {
+  const el = document.createElement("div");
+  el.setAttribute("aria-label", "Your current GPS location");
+  el.style.width = "14px";
+  el.style.height = "14px";
+  el.style.borderRadius = "9999px";
+  el.style.backgroundColor = "#2563eb";
+  el.style.border = "2.5px solid #ffffff";
+  el.style.boxShadow = "0 0 0 5px rgba(37, 99, 235, 0.24), 0 1px 4px rgba(0, 0, 0, 0.28)";
+  return el;
+}
+
 export function MapCanvas({
   stops,
   routes,
@@ -126,7 +147,19 @@ export function MapCanvas({
   const mapRef = useRef<maplibregl.Map | null>(null);
   const markersRef = useRef<maplibregl.Marker[]>([]);
   const vehicleMarkerRef = useRef<maplibregl.Marker | null>(null);
+  const userGpsMarkerRef = useRef<maplibregl.Marker | null>(null);
+  const vehicle3DRef = useRef<Vehicle3DLayerController | null>(null);
+  const navProgressRef = useRef(0);
+  const lastUiSyncRef = useRef(0);
+  const lastTrailSyncRef = useRef(0);
+  const followCameraRef = useRef(true);
+  const followCenterRef = useRef<{ lat: number; lon: number } | null>(null);
+  const cameraPauseUntilRef = useRef(0);
+  const isPointerDownRef = useRef(false);
+  const [followCamera, setFollowCamera] = useState(true);
   const [navProgress, setNavProgress] = useState(0);
+  const [activeVehicleKind, setActiveVehicleKind] = useState<VehicleKind>("bus");
+  const [activeNavHopState, setActiveNavHopState] = useState<RouteHop | null>(null);
   const [liveGps, setLiveGps] = useState<{ lat: number; lon: number } | null>(null);
 
   const activeRoute = useMemo(
@@ -134,8 +167,35 @@ export function MapCanvas({
     [routes, selectedRouteId],
   );
 
+  const compiledTrack = useMemo(() => {
+    if (!activeRoute) return null;
+    return compileRouteTrack(activeRoute.hops, activeRoute.polyline, activeRoute.primary_mode);
+  }, [activeRoute]);
+
   useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    if (!liveGps) {
+      userGpsMarkerRef.current?.remove();
+      userGpsMarkerRef.current = null;
+      return;
+    }
+    if (!userGpsMarkerRef.current) {
+      userGpsMarkerRef.current = new maplibregl.Marker({ element: createUserGpsDotElement() })
+        .setLngLat([liveGps.lon, liveGps.lat])
+        .addTo(map);
+    } else {
+      userGpsMarkerRef.current.setLngLat([liveGps.lon, liveGps.lat]);
+    }
+  }, [liveGps]);
+
+  useEffect(() => {
+    navProgressRef.current = 0;
+    followCenterRef.current = null;
+    followCameraRef.current = true;
+    setFollowCamera(true);
     setNavProgress(0);
+    setActiveNavHopState(null);
   }, [selectedRouteId]);
 
   useEffect(() => {
@@ -154,13 +214,10 @@ export function MapCanvas({
   }, [pinMode, onMapPickPin]);
 
   useEffect(() => {
-    if (!navigating || !activeRoute || activeRoute.polyline.length < 2) {
+    if (!navigating || !compiledTrack || compiledTrack.totalDist <= 0) {
       setLiveGps(null);
       return;
     }
-    const timer = window.setInterval(() => {
-      setNavProgress((prev) => (prev >= 1 ? 0 : Math.min(1, prev + 0.012)));
-    }, 180);
     let watchId: number | null = null;
     if (navigator.geolocation) {
       watchId = navigator.geolocation.watchPosition(
@@ -168,18 +225,17 @@ export function MapCanvas({
           setLiveGps({ lat: pos.coords.latitude, lon: pos.coords.longitude });
         },
         () => {
-          // Keep smooth route simulation fallback when device GPS is unavailable.
+          // Device GPS is optional; animation always follows the exact route path.
         },
         { enableHighAccuracy: true, maximumAge: 5000 },
       );
     }
     return () => {
-      window.clearInterval(timer);
       if (watchId !== null && navigator.geolocation) {
         navigator.geolocation.clearWatch(watchId);
       }
     };
-  }, [navigating, activeRoute]);
+  }, [navigating, compiledTrack]);
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
@@ -206,17 +262,69 @@ export function MapCanvas({
     });
 
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "bottom-right");
+    // Make mouse wheel & trackpad zooming snappy and effortless (default 1/450 feels sluggish)
+    map.scrollZoom.setWheelZoomRate(1 / 220);
+    map.scrollZoom.setZoomRate(1 / 75);
     mapRef.current = map;
 
+    const add3DLayer = () => {
+      if (!vehicle3DRef.current && !map.getLayer("fastroute-3d-vehicle")) {
+        try {
+          const ctrl = createVehicle3DLayer("fastroute-3d-vehicle");
+          map.addLayer(ctrl.layer);
+          vehicle3DRef.current = ctrl;
+        } catch {
+          // Fallback to 2D DOM marker if WebGL custom layer fails.
+          vehicle3DRef.current = null;
+        }
+      }
+    };
+    if (map.isStyleLoaded()) {
+      add3DLayer();
+    } else {
+      map.once("load", add3DLayer);
+    }
+
+    const onUserDrag = () => {
+      followCameraRef.current = false;
+      setFollowCamera(false);
+    };
+    const onUserWheel = () => {
+      // Pause auto-follow briefly so scroll-zoom toward cursor completes with zero interference
+      cameraPauseUntilRef.current = performance.now() + 900;
+    };
+    const onPointerDown = () => {
+      isPointerDownRef.current = true;
+    };
+    const onPointerUp = () => {
+      isPointerDownRef.current = false;
+    };
+    const containerEl = containerRef.current;
+    map.on("dragstart", onUserDrag);
+    map.on("rotatestart", onUserDrag);
+    containerEl.addEventListener("wheel", onUserWheel, { passive: true, capture: true });
+    containerEl.addEventListener("pointerdown", onPointerDown, { passive: true });
+    window.addEventListener("pointerup", onPointerUp, { passive: true });
+
     const resizeObserver = new ResizeObserver(() => map.resize());
-    resizeObserver.observe(containerRef.current);
+    resizeObserver.observe(containerEl);
 
     return () => {
+      map.off("dragstart", onUserDrag);
+      map.off("rotatestart", onUserDrag);
+      containerEl.removeEventListener("wheel", onUserWheel, { capture: true });
+      containerEl.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("pointerup", onPointerUp);
+      map.off("load", add3DLayer);
       resizeObserver.disconnect();
       markersRef.current.forEach((m) => m.remove());
       markersRef.current = [];
       vehicleMarkerRef.current?.remove();
       vehicleMarkerRef.current = null;
+      userGpsMarkerRef.current?.remove();
+      userGpsMarkerRef.current = null;
+      vehicle3DRef.current?.dispose();
+      vehicle3DRef.current = null;
       map.remove();
       mapRef.current = null;
     };
@@ -310,6 +418,46 @@ export function MapCanvas({
         });
       }
 
+      // MapAnim-style glowing progress trail drawn right behind the 3D vehicle
+      const emptyTrail = {
+        type: "FeatureCollection" as const,
+        features: [] as {
+          type: "Feature";
+          properties: Record<string, never>;
+          geometry: { type: "LineString"; coordinates: [number, number][] };
+        }[],
+      };
+      if (!map.getSource("fastroute-progress-trail")) {
+        map.addSource("fastroute-progress-trail", { type: "geojson", data: emptyTrail });
+        map.addLayer({
+          id: "fastroute-trail-casing",
+          type: "line",
+          source: "fastroute-progress-trail",
+          layout: { "line-cap": "round", "line-join": "round" },
+          paint: {
+            "line-color": "#ffffff",
+            "line-width": 10,
+            "line-opacity": 0.9,
+          },
+        });
+        map.addLayer({
+          id: "fastroute-trail-line",
+          type: "line",
+          source: "fastroute-progress-trail",
+          layout: { "line-cap": "round", "line-join": "round" },
+          paint: {
+            "line-color": "#16a34a",
+            "line-width": 6,
+            "line-opacity": 1,
+          },
+        });
+      }
+
+      // Ensure 3D vehicle layer always renders on top of route lines and trail casing
+      if (map.getLayer("fastroute-3d-vehicle")) {
+        map.moveLayer("fastroute-3d-vehicle");
+      }
+
       markersRef.current.forEach((m) => m.remove());
       const stopMap = new Map(stops.map((s) => [s.id, s]));
       const nextMarkers: maplibregl.Marker[] = [];
@@ -386,46 +534,191 @@ export function MapCanvas({
     };
   }, [stops, routes, activeRoute, focusedHopStep, onSelectHop, pinMode]);
 
+  // Smooth 60fps MapAnim-style Three.js route animation (EXACTLY locked to route polyline)
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !activeRoute || activeRoute.polyline.length < 2) {
+    const clearTrail = () => {
+      const trailSrc = map?.getSource("fastroute-progress-trail") as
+        | maplibregl.GeoJSONSource
+        | undefined;
+      if (trailSrc) {
+        trailSrc.setData({ type: "FeatureCollection", features: [] });
+      }
+      if (map?.getLayer("fastroute-active-layer")) {
+        map.setPaintProperty("fastroute-active-layer", "line-opacity", ["get", "opacity"]);
+      }
+    };
+
+    if (!map || !compiledTrack || compiledTrack.totalDist <= 0 || !navigating) {
+      vehicle3DRef.current?.setState({
+        visible: false,
+        lat: 17.5,
+        lon: 78.5,
+        bearingRad: 0,
+        kind: "bus",
+        hopProgress: 0,
+        reducedMotion: false,
+      });
       vehicleMarkerRef.current?.remove();
       vehicleMarkerRef.current = null;
+      followCenterRef.current = null;
+      clearTrail();
+      if (map && !navigating && map.getPitch() > 1) {
+        map.easeTo({ pitch: 0, duration: 500 });
+      }
+      if (map) {
+        map.triggerRepaint();
+      }
       return;
     }
 
-    if (!navigating) {
-      vehicleMarkerRef.current?.remove();
-      vehicleMarkerRef.current = null;
-      return;
+    const reducedMotion =
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    // Reset cinematic camera follow when starting Navigate
+    followCameraRef.current = !reducedMotion;
+    setFollowCamera(!reducedMotion);
+    if (map.getLayer("fastroute-3d-vehicle")) {
+      map.moveLayer("fastroute-3d-vehicle");
+    }
+    // Dim un-traveled route path slightly so the live drawn trail pops like MapAnim
+    if (map.getLayer("fastroute-active-layer")) {
+      map.setPaintProperty("fastroute-active-layer", "line-opacity", 0.38);
     }
 
-    const pts = activeRoute.polyline;
-    const rawIdx = Math.min(pts.length - 1, Math.floor(navProgress * (pts.length - 1)));
-    const [simLat, simLon] = pts[rawIdx];
-    const lat = liveGps ? liveGps.lat : simLat;
-    const lon = liveGps ? liveGps.lon : simLon;
-
-    if (!vehicleMarkerRef.current) {
-      vehicleMarkerRef.current = new maplibregl.Marker({
-        element: createVehicleMarkerElement(),
-      })
-        .setLngLat([lon, lat])
-        .addTo(map);
-    } else {
-      vehicleMarkerRef.current.setLngLat([lon, lat]);
+    // Gentle 3D perspective tilt when navigation starts so 3D vehicles stand out crisply
+    // Defer follow-panning until the pitch ease completes so nothing cancels it.
+    if (!reducedMotion && map.getPitch() < 34) {
+      cameraPauseUntilRef.current = performance.now() + 750;
+      map.easeTo({ pitch: 48, duration: 700 });
     }
-  }, [navigating, navProgress, liveGps, activeRoute]);
+
+    // Complete route traversal smoothly in ~20s (slower under reduced motion)
+    const cycleMs = reducedMotion ? 48000 : 20000;
+    let rafId = 0;
+    let prevMs = performance.now();
+    let prevHopIdx = -1;
+
+    const step = (now: number) => {
+      const dt = Math.min(50, Math.max(0, now - prevMs));
+      prevMs = now;
+
+      const next = navProgressRef.current + dt / cycleMs;
+      navProgressRef.current = next >= 1 ? 0 : next;
+
+      const sample = sampleRouteTrack(compiledTrack, navProgressRef.current);
+      if (sample) {
+        // NEVER override with live GPS — the animated vehicle stays pixel-locked to the route!
+        if (vehicle3DRef.current) {
+          vehicle3DRef.current.setState({
+            visible: true,
+            lat: sample.lat,
+            lon: sample.lon,
+            bearingRad: sample.bearingRad,
+            kind: sample.kind,
+            hopProgress: sample.hopProgress,
+            reducedMotion,
+          });
+          vehicleMarkerRef.current?.remove();
+          vehicleMarkerRef.current = null;
+          map.triggerRepaint();
+        } else {
+          if (!vehicleMarkerRef.current) {
+            vehicleMarkerRef.current = new maplibregl.Marker({
+              element: createVehicleMarkerElement(),
+            })
+              .setLngLat([sample.lon, sample.lat])
+              .addTo(map);
+          } else {
+            vehicleMarkerRef.current.setLngLat([sample.lon, sample.lat]);
+          }
+        }
+
+        // Smoothly grow the glowing MapAnim trail line right behind the vehicle (~30 Hz)
+        if (now - lastTrailSyncRef.current > 32) {
+          lastTrailSyncRef.current = now;
+          const trailSrc = map.getSource("fastroute-progress-trail") as
+            | maplibregl.GeoJSONSource
+            | undefined;
+          if (trailSrc) {
+            trailSrc.setData({
+              type: "FeatureCollection",
+              features: [
+                {
+                  type: "Feature",
+                  properties: {},
+                  geometry: {
+                    type: "LineString",
+                    coordinates: buildTrailCoordinates(compiledTrack, sample),
+                  },
+                },
+              ],
+            });
+          }
+        }
+
+        // Gentle camera follow ONLY when user is not scrolling, dragging, clicking, or easing.
+        // Calling jumpTo every frame cancels MapLibre scrollZoom inertia and breaks hover!
+        const cameraFree =
+          followCameraRef.current &&
+          !isPointerDownRef.current &&
+          now >= cameraPauseUntilRef.current &&
+          !map.isMoving() &&
+          !map.isZooming() &&
+          !map.isRotating() &&
+          !map.isEasing();
+
+        if (cameraFree) {
+          const curCenter = map.getCenter();
+          const projVeh = map.project([sample.lon, sample.lat]);
+          const canvas = map.getCanvas();
+          const rectW = canvas.clientWidth || 1;
+          const rectH = canvas.clientHeight || 1;
+          const dxPx = Math.abs(projVeh.x - rectW * 0.5);
+          const dyPx = Math.abs(projVeh.y - rectH * 0.5);
+
+          // Only re-center softly when the vehicle moves past a comfortable inner deadzone
+          // (keeps hover, clicks, and wheel-zoom completely fluid and glitch-free!)
+          if (dxPx > rectW * 0.16 || dyPx > rectH * 0.16) {
+            if (!followCenterRef.current) {
+              followCenterRef.current = { lat: curCenter.lat, lon: curCenter.lng };
+            }
+            const camAlpha = Math.min(1, (dt / 1000) * 3.0);
+            followCenterRef.current.lat +=
+              (sample.lat - followCenterRef.current.lat) * camAlpha;
+            followCenterRef.current.lon +=
+              (sample.lon - followCenterRef.current.lon) * camAlpha;
+            map.setCenter([followCenterRef.current.lon, followCenterRef.current.lat]);
+          } else {
+            followCenterRef.current = { lat: curCenter.lat, lon: curCenter.lng };
+          }
+        }
+
+        // Throttled UI pill sync (~5 Hz or instantly on hop change)
+        if (sample.hopIndex !== prevHopIdx || now - lastUiSyncRef.current > 200) {
+          prevHopIdx = sample.hopIndex;
+          lastUiSyncRef.current = now;
+          setNavProgress(navProgressRef.current);
+          setActiveVehicleKind(sample.kind);
+          setActiveNavHopState(sample.hop);
+        }
+      }
+
+      rafId = window.requestAnimationFrame(step);
+    };
+
+    rafId = window.requestAnimationFrame(step);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [navigating, compiledTrack]);
 
   const activeNavHop = useMemo(() => {
+    if (activeNavHopState) return activeNavHopState;
     if (!activeRoute || activeRoute.hops.length === 0) return null;
-    const total = activeRoute.hops[activeRoute.hops.length - 1].arrive_offset_min || 1;
-    const currentOffset = navProgress * total;
-    return (
-      activeRoute.hops.find((h) => currentOffset <= h.arrive_offset_min) ??
-      activeRoute.hops[activeRoute.hops.length - 1]
-    );
-  }, [activeRoute, navProgress]);
+    return activeRoute.hops[0];
+  }, [activeNavHopState, activeRoute]);
 
   return (
     <div className="relative h-full w-full overflow-hidden bg-slate-100">
@@ -443,11 +736,14 @@ export function MapCanvas({
             <Navigation className="h-3.5 w-3.5 text-green-600" />
             {navigating && activeNavHop ? (
               <span>
+                <span className="mr-1.5 inline-flex items-center rounded-full bg-green-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-green-800 transition-colors duration-300">
+                  {VEHICLE_LABELS[activeVehicleKind]}
+                </span>
                 <strong>
                   {activeNavHop.from_code} → {activeNavHop.to_code}
                 </strong>{" "}
                 · {activeNavHop.instructions?.[0] ?? shortStopName(activeNavHop.to_name)} (
-                {liveGps ? "Live GPS" : `${Math.round(navProgress * 100)}%`})
+                {Math.round(navProgress * 100)}%)
               </span>
             ) : pinMode ? (
               <span className="text-green-700 font-semibold">
@@ -491,6 +787,19 @@ export function MapCanvas({
                   <MapPin className="h-3 w-3" /> Pin To
                 </button>
               </>
+            )}
+            {navigating && !followCamera && (
+              <button
+                type="button"
+                onClick={() => {
+                  followCameraRef.current = true;
+                  followCenterRef.current = null;
+                  setFollowCamera(true);
+                }}
+                className="inline-flex items-center gap-1 rounded-full border border-green-600 bg-white px-3 py-1.5 text-xs font-semibold text-green-700 shadow-sm hover:bg-green-50"
+              >
+                <Navigation className="h-3 w-3" /> Follow
+              </button>
             )}
             {focusedHopStep !== null && (
               <button
