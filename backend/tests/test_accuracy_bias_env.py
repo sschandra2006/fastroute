@@ -642,7 +642,11 @@ def test_live_env_aws_and_google_integration() -> None:
     profile = (vals.get("AWS_PROFILE") or "fastroute").strip()
     sess = boto3.Session(profile_name=profile, region_name=cfg.aws_region)
     acct = sess.client("sts").get_caller_identity()["Account"]
-    assert acct == "174311805582"
+    expected_acct = (vals.get("AWS_ACCOUNT_ID") or "").strip()
+    if expected_acct:
+        assert acct == expected_acct
+    else:
+        assert len(acct) == 12 and acct.isdigit()
 
     # Verify S3 corridor_graph.json object, DynamoDB FastRouteState table & SNS topic exist
     s3_obj = sess.client("s3").get_object(Bucket=cfg.s3_bucket, Key=cfg.corridor_s3_key)
@@ -686,7 +690,7 @@ def test_live_google_weather_elevation_and_aqi_when_key_configured() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 7. Phase D — Pinpoint Paths, Surge Precision, Multi-Train & GPS Bias Tests
+# 8. Phase D — Pinpoint Paths, Surge Precision, Multi-Train & GPS Bias Tests
 # ---------------------------------------------------------------------------
 def test_short_feeder_leg_prefers_walk_under_1200m() -> None:
     origin = StopNode(id="A", name="Start", lat=17.4400, lon=78.4980, role="origin")

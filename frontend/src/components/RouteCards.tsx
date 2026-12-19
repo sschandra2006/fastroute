@@ -53,10 +53,17 @@ export function RouteCards({
   const [modeFilter, setModeFilter] = useState<ModeFilter>("all");
 
   useEffect(() => {
-    setModeFilter("all");
-  }, [routes]);
+    if (modeFilter !== "all" && !routes.some((r) => matchesModeFilter(r, modeFilter))) {
+      setModeFilter("all");
+    }
+  }, [routes, modeFilter]);
 
-  const quickestRoute = routes[0];
+  const quickestRoute =
+    routes.length > 0
+      ? routes.reduce((best, r) =>
+          r.expected_duration_min < best.expected_duration_min ? r : best,
+        )
+      : undefined;
   const cheapestRoute =
     routes.length > 0
       ? routes.reduce((best, r) =>
@@ -102,7 +109,7 @@ export function RouteCards({
       )}
       {filterChips.length > 2 && (
         <div
-          role="tablist"
+          role="group"
           aria-label="Filter routes by mode"
           className="flex items-center gap-1.5 overflow-x-auto border-b border-slate-100 px-3 py-1.5"
         >
@@ -112,8 +119,7 @@ export function RouteCards({
               <button
                 key={chip.id}
                 type="button"
-                role="tab"
-                aria-selected={active}
+                aria-pressed={active}
                 onClick={() => setModeFilter(chip.id)}
                 className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
                   active
@@ -137,6 +143,7 @@ export function RouteCards({
           <button
             key={route.id}
             type="button"
+            aria-pressed={isSelected}
             onClick={() => onInspectRoute(route.id)}
             className={`my-1.5 flex w-full items-center justify-between gap-3 rounded-2xl px-3.5 py-3 text-left transition ${
               isSelected

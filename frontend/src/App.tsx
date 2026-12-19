@@ -1,13 +1,16 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { ArrowUpDown, Clock, LocateFixed } from "lucide-react";
 import { DepartModal } from "./components/DepartModal";
-import { MapCanvas } from "./components/MapCanvas";
 import { PlaceInput } from "./components/PlaceInput";
 import { RideCheapModal } from "./components/RideCheapModal";
 import { RouteCards } from "./components/RouteCards";
 import { RouteDetailModal } from "./components/RouteDetailModal";
 import { evaluateJourney, fetchNearestStop, formatCostRange } from "./lib/api";
 import type { OptimizeRequest, OptimizeResponse, PlacePoint } from "./types/api";
+
+const MapCanvas = lazy(() =>
+  import("./components/MapCanvas").then((m) => ({ default: m.MapCanvas })),
+);
 
 const DEFAULT_ORIGIN: PlacePoint = {
   id: "GDK",
@@ -69,11 +72,11 @@ export function App() {
       departure_time: departureTime || null,
     };
 
-    let cancelled = false;
+    const controller = new AbortController();
     setLoading(true);
-    evaluateJourney(req, false)
+    evaluateJourney(req, false, controller.signal)
       .then((res) => {
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         setData(res);
         setError(null);
         if (res.routes.length > 0) {
@@ -82,16 +85,17 @@ export function App() {
         }
       })
       .catch((err: unknown) => {
-        if (!cancelled) {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        if (!controller.signal.aborted) {
           setError(err instanceof Error ? err.message : "Failed to reach Fast Route API.");
         }
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       });
 
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [originPlace, destPlace, departureTime]);
 
@@ -144,8 +148,14 @@ export function App() {
           setLocating(false);
         }
       },
-      () => {
-        setGpsStatus("Location permission denied.");
+      (err) => {
+        setGpsStatus(
+          err.code === err.PERMISSION_DENIED
+            ? "Location permission denied."
+            : err.code === err.TIMEOUT
+              ? "Location request timed out."
+              : "Location unavailable.",
+        );
         setLocating(false);
       },
       { enableHighAccuracy: true, timeout: 6000 },
@@ -186,39 +196,54 @@ export function App() {
     });
   };
 
-  const handleMapPickPin = (lat: number, lon: number) => {
-    const pinned: PlacePoint = {
-      id: "CUSTOM",
-      name: `Pinned (${lat.toFixed(4)}, ${lon.toFixed(4)})`,
-      lat,
-      lon,
-      address: "Map pin",
-    };
-    if (pinMode === "from") {
-      setOriginPlace(pinned);
-    } else if (pinMode === "to") {
-      setDestPlace(pinned);
-    }
-    setPinMode(null);
-  };
+  const handleMapPickPin = useCallback(
+    (lat: number, lon: number) => {
+      const pinned: PlacePoint = {
+        id: "CUSTOM",
+        name: `Pinned (${lat.toFixed(4)}, ${lon.toFixed(4)})`,
+        lat,
+        lon,
+        address: "Map pin",
+      };
+      if (pinMode === "from") {
+        setOriginPlace(pinned);
+      } else if (pinMode === "to") {
+        setDestPlace(pinned);
+      }
+      setPinMode(null);
+    },
+    [pinMode],
+  );
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-white text-slate-900 lg:flex-row">
+    <div className="flex h-dvh flex-col overflow-hidden bg-white text-slate-900 lg:flex-row">
       {/* Map Region */}
       <div className="relative h-[40vh] w-full shrink-0 lg:order-2 lg:h-full lg:flex-1">
         {data ? (
-          <MapCanvas
-            stops={data.stops}
-            routes={data.routes}
-            selectedRouteId={selectedRouteId}
-            focusedHopStep={focusedHopStep}
-            navigating={navigating}
-            pinMode={pinMode}
-            onSetPinMode={setPinMode}
-            onMapPickPin={handleMapPickPin}
-            onToggleNavigate={() => setNavigating((v) => !v)}
-            onSelectHop={setFocusedHopStep}
-          />
+          <Suspense
+            fallback={
+              <div className="flex h-full items-center justify-center bg-slate-100 text-xs text-slate-500">
+                Loading map…
+              </div>
+            }
+          >
+            <MapCanvas
+              stops={data.stops}
+              routes={data.routes}
+              selectedRouteId={selectedRouteId}
+              focusedHopStep={focusedHopStep}
+              navigating={navigating}
+              pinMode={pinMode}
+              onSetPinMode={setPinMode}
+              onMapPickPin={handleMapPickPin}
+              onToggleNavigate={() => setNavigating((v) => !v)}
+              onSelectHop={setFocusedHopStep}
+            />
+          </Suspense>
+        ) : error ? (
+          <div className="flex h-full items-center justify-center bg-slate-100 px-4 text-center text-xs text-slate-600">
+            Map unavailable until routes load.
+          </div>
         ) : (
           <div className="flex h-full items-center justify-center bg-slate-100 text-xs text-slate-500">
             Loading map…
@@ -305,14 +330,23 @@ export function App() {
           </div>
 
           {gpsStatus && (
-            <div className="mt-1.5 text-[11px] font-medium text-green-700">{gpsStatus}</div>
+            <div
+              role="status"
+              aria-live="polite"
+              className="mt-1.5 text-[11px] font-medium text-green-700"
+            >
+              {gpsStatus}
+            </div>
           )}
         </section>
 
         {/* Scrollable Clean Ride List */}
         <div className="flex-1 overflow-y-auto">
           {error && (
-            <div className="m-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+            <div
+              role="alert"
+              className="m-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700"
+            >
               {error}
             </div>
           )}
@@ -320,6 +354,16 @@ export function App() {
           {loading && !data && (
             <div className="p-6 text-center text-xs text-slate-500">
               Calculating live routes &amp; traffic…
+            </div>
+          )}
+
+          {loading && data && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="border-b border-slate-100 bg-slate-50 px-3.5 py-1.5 text-[11px] font-medium text-slate-600"
+            >
+              Updating routes…
             </div>
           )}
 

@@ -284,7 +284,9 @@ async def ensure_open_datasets_loaded(
                 if needed:
                     s3_obj = await asyncio.to_thread(s3_read_json, s3_name, settings)
                     if s3_obj is not None:
-                        path.write_text(json.dumps(s3_obj), encoding="utf-8")
+                        await asyncio.to_thread(
+                            path.write_text, json.dumps(s3_obj), "utf-8"
+                        )
             need_st = not _is_fresh(_STATIONS_INDEX_PATH)
             need_tr = not _is_fresh(_TRAINS_INDEX_PATH)
             need_ap = not _is_fresh(_AIRPORTS_INDEX_PATH)
@@ -311,7 +313,7 @@ async def ensure_open_datasets_loaded(
                                 tr_b = res.content
                             elif tag == "ap":
                                 ap_b = res.content
-                    _build_indexes_sync(st_b, tr_b, ap_b)
+                    await asyncio.to_thread(_build_indexes_sync, st_b, tr_b, ap_b)
                     if settings and settings.s3_bucket:
                         prefix = settings.s3_open_data_prefix
                         for path, s3_name in (
@@ -320,13 +322,15 @@ async def ensure_open_datasets_loaded(
                             (_AIRPORTS_INDEX_PATH, f"{prefix}/airports_in.json"),
                         ):
                             if path.exists():
-                                data = json.loads(path.read_text(encoding="utf-8"))
+                                raw_txt = await asyncio.to_thread(path.read_text, "utf-8")
+                                data = json.loads(raw_txt)
                                 await asyncio.to_thread(s3_write_json, s3_name, data, settings)
             except (httpx.HTTPError, OSError, ValueError):
                 pass
         with contextlib.suppress(OSError, ValueError):
-            _hydrate_from_disk()
-        _LOADED = True
+            await asyncio.to_thread(_hydrate_from_disk)
+        if _STATIONS_INDEX_PATH.exists() and _AIRPORTS_INDEX_PATH.exists():
+            _LOADED = True
 
 
 def get_rail_hubs(major_only: bool = True) -> tuple[TransitHub, ...]:
@@ -558,7 +562,10 @@ async def fetch_overpass_bus_and_metro(
         async with httpx.AsyncClient(timeout=min(3.5, settings.http_timeout_seconds)) as client:
             resp = await client.post(_OVERPASS_URL, data={"data": query})
             resp.raise_for_status()
-            for idx, el in enumerate(resp.json().get("elements", [])):
+            payload = resp.json()
+            if payload.get("remark") and not payload.get("elements"):
+                return [], []
+            for idx, el in enumerate(payload.get("elements", [])):
                 tags = el.get("tags") or {}
                 name = str(tags.get("name") or "").strip()
                 if not name:
@@ -591,17 +598,24 @@ async def fetch_overpass_bus_and_metro(
     except (httpx.HTTPError, KeyError, TypeError, ValueError):
         return [], []
 
-    _OVERPASS_CACHE[key] = (now + max(600.0, float(settings.cache_ttl_seconds)), buses, metros)
-    await asyncio.to_thread(
-        ddb_cache_put,
-        f"overpass:{key[0]}:{key[1]}",
-        {
-            "buses": [h.__dict__ for h in buses],
-            "metros": [h.__dict__ for h in metros],
-        },
-        max(600, int(settings.cache_ttl_seconds)),
-        settings,
-    )
+    if buses or metros:
+        _OVERPASS_CACHE[key] = (
+            now + max(600.0, float(settings.cache_ttl_seconds)),
+            buses,
+            metros,
+        )
+        await asyncio.to_thread(
+            ddb_cache_put,
+            f"overpass:{key[0]}:{key[1]}",
+            {
+                "buses": [h.__dict__ for h in buses],
+                "metros": [h.__dict__ for h in metros],
+            },
+            max(600, int(settings.cache_ttl_seconds)),
+            settings,
+        )
+    else:
+        _OVERPASS_CACHE[key] = (now + 30.0, [], [])
     return buses, metros
 
 

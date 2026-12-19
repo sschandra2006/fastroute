@@ -32,12 +32,30 @@ class Settings:
     http_timeout_seconds: float
 
 
+def _parse_int(name: str, default: int) -> int:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
+def _parse_float(name: str, default: float) -> float:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
 def get_settings() -> Settings:
     """Build immutable settings from environment variables with safe local defaults."""
-    raw_origins = os.getenv(
-        "CORS_ORIGINS",
-        "http://localhost:5173,http://127.0.0.1:5173",
-    )
+    default_origins = ("http://localhost:5173", "http://127.0.0.1:5173")
+    raw_origins = os.getenv("CORS_ORIGINS", ",".join(default_origins))
     origins = tuple(o.strip() for o in raw_origins.split(",") if o.strip())
     return Settings(
         google_maps_api_key=os.getenv("GOOGLE_MAPS_API_KEY", "").strip(),
@@ -61,9 +79,9 @@ def get_settings() -> Settings:
         ).strip(),
         sns_topic_arn=os.getenv("FASTROUTE_SNS_TOPIC_ARN", "").strip(),
         aws_region=os.getenv("AWS_REGION", "ap-south-1").strip(),
-        cors_origins=origins or ("*",),
-        cache_ttl_seconds=int(os.getenv("CACHE_TTL_SECONDS", "300")),
-        hysteresis_min_savings_min=float(os.getenv("HYSTERESIS_MIN_SAVINGS_MIN", "15.0")),
-        hysteresis_min_catch_prob=float(os.getenv("HYSTERESIS_MIN_CATCH_PROB", "0.80")),
-        http_timeout_seconds=float(os.getenv("HTTP_TIMEOUT_SECONDS", "4.0")),
+        cors_origins=origins or default_origins,
+        cache_ttl_seconds=_parse_int("CACHE_TTL_SECONDS", 300),
+        hysteresis_min_savings_min=_parse_float("HYSTERESIS_MIN_SAVINGS_MIN", 15.0),
+        hysteresis_min_catch_prob=_parse_float("HYSTERESIS_MIN_CATCH_PROB", 0.80),
+        http_timeout_seconds=_parse_float("HTTP_TIMEOUT_SECONDS", 4.0),
     )

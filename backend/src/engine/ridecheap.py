@@ -7,8 +7,11 @@ from datetime import datetime
 from math import ceil, floor
 from typing import Literal
 from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
 from models import RideAppLink, RideCategoryGroup, RideCheapQuote, StopNode, WeatherSnapshot
+
+_IST = ZoneInfo("Asia/Kolkata")
 
 
 @dataclass(frozen=True)
@@ -174,10 +177,11 @@ def _time_of_day_surge(depart_dt: datetime | None) -> float:
     """Apply realistic peak-hour (8:30-10:30, 17:30-20:30) and late-night surge."""
     if depart_dt is None:
         return 1.0
-    hm = depart_dt.hour * 60 + depart_dt.minute
-    if depart_dt.hour >= 23 or depart_dt.hour < 5:
+    local_dt = depart_dt.astimezone(_IST) if depart_dt.tzinfo else depart_dt.replace(tzinfo=_IST)
+    hm = local_dt.hour * 60 + local_dt.minute
+    if local_dt.hour >= 23 or local_dt.hour < 5:
         return 1.22
-    if depart_dt.weekday() < 5 and ((510 <= hm <= 630) or (1050 <= hm <= 1230)):
+    if local_dt.weekday() < 5 and ((510 <= hm <= 630) or (1050 <= hm <= 1230)):
         return 1.12
     return 1.0
 

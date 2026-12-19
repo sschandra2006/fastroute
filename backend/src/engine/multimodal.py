@@ -388,11 +388,13 @@ def _rank_flights_for_time(
                 dep_parsed = datetime.fromisoformat(offer.departure_iso.replace("Z", "+00:00"))
                 if dep_parsed.tzinfo is None and base_dt.tzinfo is not None:
                     dep_parsed = dep_parsed.replace(tzinfo=base_dt.tzinfo)
+                elif dep_parsed.tzinfo is not None and base_dt.tzinfo is not None:
+                    dep_parsed = dep_parsed.astimezone(base_dt.tzinfo)
                 delta_min = (dep_parsed - ready_dt).total_seconds() / 60.0
-                if dep_parsed.date() == base_dt.date() and delta_min < 0:
+                if delta_min < 0:
                     missed = 1
                     wait_min = 120.0
-                elif 0 <= delta_min <= 720.0:
+                elif 0 <= delta_min <= 1440.0:
                     wait_min = round(90.0 + delta_min, 1)
             except ValueError:
                 pass
@@ -974,9 +976,10 @@ def add_multimodal_options(
                             f_fare = float(round((low_a + high_a) / 2.0))
                             f_band = (float(low_a), float(high_a))
                         f_title = f"Flight {live_f.flight_code} ({a_a[0].code} → {a_b[0].code})"
+                        stop_lbl = "non-stop" if live_f.stops == 0 else f"{live_f.stops} stop"
                         f_lbl = (
                             f"Live Flight {live_f.flight_code} ({a_a[0].code} → {a_b[0].code} "
-                            f"· {live_f.stops} stop)"
+                            f"· {stop_lbl})"
                         )
                         f_auth: Literal["Live Airline API", "Hub-Anchored Estimate"] = (
                             "Live Airline API"
@@ -1462,14 +1465,19 @@ def build_city_hub_transfer_routes(
         )
         urban_a, urban_b = (origin_node, hub_node) if near_origin else (hub_node, dest_node)
         u_dist, u_dur, _, _ = lookup_leg_metrics(urban_a, urban_b, road_legs, 1.0)
-        rc_quotes = estimate_ridecheap_quotes(
-            urban_a,
-            urban_b,
-            u_dist,
-            u_dur,
-            luggage_mode=req.luggage_mode,
-            night_safety=req.night_safety,
-            weather=weather,
+        rc_quotes = (
+            estimate_ridecheap_quotes(
+                urban_a,
+                urban_b,
+                u_dist,
+                u_dur,
+                luggage_mode=req.luggage_mode,
+                night_safety=req.night_safety,
+                weather=weather,
+                depart_dt=base_dt,
+            )
+            if u_dist <= 45.0
+            else []
         )
         p_catch = compute_catch_probability("split_lateral", segs, weather, 2)
         meat = compute_meat_min(cursor, p_catch, 2, "split_lateral")

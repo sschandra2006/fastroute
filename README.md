@@ -33,8 +33,10 @@ fastroute/
 
 ```powershell
 cd backend
-.\.venv\Scripts\python.exe -m uvicorn main:app --app-dir src --reload --port 8000
+.\.venv\Scripts\python.exe -m uvicorn main:app --app-dir src --env-file ..\.env --reload --port 8000
 ```
+
+*(Omit `--env-file ..\.env` if you have not created a root `.env` file yet.)*
 
 Run checks:
 

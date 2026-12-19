@@ -1,5 +1,6 @@
+import { useEffect } from "react";
 import { Bike, Car, ExternalLink, X } from "lucide-react";
-import { formatCostRange } from "../lib/api";
+import { formatCostRange, sanitizeDeepLink } from "../lib/api";
 import type { RideCategoryGroup } from "../types/api";
 
 interface RideCheapModalProps {
@@ -24,14 +25,33 @@ export function RideCheapModal({
   groups,
   onClose,
 }: RideCheapModalProps) {
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/40 sm:items-center sm:justify-end">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="ride-categories-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/40 sm:items-center sm:justify-end"
+    >
       <div className="flex max-h-[85vh] w-full flex-col rounded-t-3xl bg-white p-5 shadow-xl sm:h-full sm:max-h-none sm:max-w-md sm:rounded-none sm:border-l sm:border-slate-200">
         <div className="flex items-center justify-between border-b border-slate-100 pb-3">
           <div>
-            <h2 className="text-base font-bold text-slate-900">Ride Categories</h2>
+            <h2 id="ride-categories-title" className="text-base font-bold text-slate-900">
+              Ride Categories
+            </h2>
             <p className="text-xs text-slate-500">
               {isDirect ? "Door-to-door" : "Last-mile transfer"}:{" "}
               {pickupName.split(" (")[0]} → {destinationName.split(" (")[0]}
@@ -40,7 +60,7 @@ export function RideCheapModal({
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close RideCheap drawer"
+            aria-label="Close ride categories drawer"
             className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
           >
             <X className="h-5 w-5" />
@@ -92,16 +112,21 @@ export function RideCheapModal({
               </div>
 
               <div className="mt-3 flex flex-wrap gap-1.5">
-                {group.provider_links.map((link) => (
-                  <a
-                    key={link.provider}
-                    href={link.deep_link_uri}
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-semibold text-slate-800 hover:border-green-600 hover:bg-green-50 hover:text-green-800"
-                  >
-                    {link.provider} · ₹{Math.round(link.estimated_fare_inr)}
-                    <ExternalLink className="h-3 w-3" />
-                  </a>
-                ))}
+                {group.provider_links.map((link) => {
+                  const safeHref = sanitizeDeepLink(link.deep_link_uri);
+                  if (!safeHref) return null;
+                  return (
+                    <a
+                      key={link.provider}
+                      href={safeHref}
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-semibold text-slate-800 hover:border-green-600 hover:bg-green-50 hover:text-green-800"
+                    >
+                      {link.provider} · ₹{Math.round(link.estimated_fare_inr)}
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  );
+                })}
               </div>
             </div>
           ))}

@@ -21,11 +21,11 @@ class StopNode(BaseModel):
 class PlacePoint(BaseModel):
     """Arbitrary user-selected origin or destination place with coordinates."""
 
-    id: str = "CUSTOM"
-    name: str
+    id: str = Field(default="CUSTOM", max_length=64)
+    name: str = Field(max_length=120)
     lat: float = Field(ge=-90.0, le=90.0)
     lon: float = Field(ge=-180.0, le=180.0)
-    address: str = ""
+    address: str = Field(default="", max_length=256)
 
 
 class PlaceSearchResponse(BaseModel):
@@ -239,7 +239,7 @@ class OptimizeRequest(BaseModel):
     max_extra_budget: float = Field(default=250.0, ge=0.0, le=5000.0)
     luggage_mode: bool = False
     night_safety: bool = False
-    departure_time: str | None = None
+    departure_time: str | None = Field(default=None, max_length=64)
 
 
 class RideCheapRequest(BaseModel):
@@ -249,7 +249,7 @@ class RideCheapRequest(BaseModel):
     destination_id: str = "GDM"
     luggage_mode: bool = False
     night_safety: bool = False
-    departure_time: str | None = None
+    departure_time: str | None = Field(default=None, max_length=64)
 
 
 class OptimizeResponse(BaseModel):
