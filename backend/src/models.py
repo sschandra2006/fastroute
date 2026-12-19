@@ -158,6 +158,7 @@ class RouteHop(BaseModel):
     depart_offset_min: float
     arrive_offset_min: float
     depart_time: str
+    depart_window: str = ""
     arrive_time: str
     arrive_window: str = ""
     fare_inr: float

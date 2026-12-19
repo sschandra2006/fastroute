@@ -125,6 +125,7 @@ export interface RouteHop {
   depart_offset_min: number;
   arrive_offset_min: number;
   depart_time: string;
+  depart_window: string;
   arrive_time: string;
   arrive_window: string;
   fare_inr: number;

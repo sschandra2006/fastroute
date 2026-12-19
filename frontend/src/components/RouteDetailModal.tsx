@@ -12,6 +12,12 @@ interface RouteDetailModalProps {
   onOpenRideCategories: (routeId: string) => void;
 }
 
+function splitServiceNumber(name: string): { base: string; badgeNum: string | null } {
+  const match = name.match(/^(.*?)\s*·\s*(#\S+)$/);
+  if (!match) return { base: name, badgeNum: null };
+  return { base: match[1], badgeNum: match[2] };
+}
+
 export function RouteDetailModal({
   route,
   focusedHopStep,
@@ -36,6 +42,7 @@ export function RouteDetailModal({
     ? sanitizeDeepLink(cheapestGroup.provider_links[0].deep_link_uri)
     : null;
   const finalArriveWindow = route.hops[route.hops.length - 1]?.arrive_window;
+  const { base: titleBase, badgeNum } = splitServiceNumber(route.name);
 
   return (
     <div
@@ -52,7 +59,12 @@ export function RouteDetailModal({
         <div className="flex items-start justify-between gap-3 border-b border-slate-100 px-5 py-4">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="truncate text-base font-bold text-slate-900">{route.name}</h2>
+              <h2 className="truncate text-base font-bold text-slate-900">{titleBase}</h2>
+              {badgeNum && (
+                <span className="shrink-0 rounded bg-blue-50 px-1.5 py-0.5 text-[11px] font-bold text-blue-800">
+                  {badgeNum}
+                </span>
+              )}
               {route.badge && (
                 <span className="rounded bg-green-100 px-1.5 py-0.5 text-[10px] font-semibold text-green-800">
                   {route.badge === "Fastest" ? "Quickest" : route.badge}
@@ -73,10 +85,13 @@ export function RouteDetailModal({
               {finalArriveWindow && (
                 <>
                   <span>·</span>
-                  <span>Drop {finalArriveWindow}</span>
+                  <span>Reaching {finalArriveWindow}</span>
                 </>
               )}
             </div>
+            {(route.primary_mode === "train" || route.primary_mode === "mmts") && route.notes && (
+              <div className="mt-1 text-[11px] text-slate-500">{route.notes}</div>
+            )}
           </div>
 
           <button
@@ -132,30 +147,26 @@ export function RouteDetailModal({
                       <div className="text-xs font-bold text-slate-900">
                         {hop.duration_range_min[0]}–{hop.duration_range_min[1]} min
                       </div>
-                      <div className="text-[11px] text-slate-500">
-                        {hop.distance_km} km · {hop.arrive_window}
-                      </div>
+                      <div className="text-[11px] text-slate-500">{hop.distance_km} km</div>
                     </div>
                   </div>
 
-                  <div className="mt-2 flex items-center justify-between text-[11px]">
-                    <div className="flex items-center gap-2 text-slate-500">
-                      {hop.wait_min > 0 && <span>+{Math.round(hop.wait_min)}m wait</span>}
-                      <span
-                        className={
-                          hop.traffic_delay_min >= 15
-                            ? "font-medium text-red-600"
-                            : hop.traffic_delay_min >= 5
-                              ? "font-medium text-amber-600"
-                              : "text-green-700"
-                        }
-                      >
-                        {hop.traffic_delay_min > 0
-                          ? `+${Math.round(hop.traffic_delay_min)}m live delay`
-                          : "Clear"}
-                      </span>
+                  <div className="mt-2 flex items-end justify-between gap-2 text-[11px]">
+                    <div className="space-y-0.5 text-slate-600">
+                      <div>
+                        <span className="font-medium text-slate-500">Arrives:</span>{" "}
+                        <span className="font-semibold text-slate-800">
+                          {hop.depart_window || hop.depart_time}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="font-medium text-slate-500">Reaches:</span>{" "}
+                        <span className="font-semibold text-slate-800">
+                          {hop.arrive_window || hop.arrive_time}
+                        </span>
+                      </div>
                     </div>
-                    <span className="font-semibold text-slate-800">
+                    <span className="shrink-0 font-semibold text-slate-800">
                       {hop.mahalakshmi_waived
                         ? "₹0 (Mahalakshmi)"
                         : hop.fare_inr > 0
@@ -189,7 +200,9 @@ export function RouteDetailModal({
                     {route.primary_mode === "ridecheap"
                       ? `Compare ride apps (${route.drop_stop_name.split(" (")[0]} → ${route.hops[route.hops.length - 1]?.to_name.split(" (")[0] ?? "Dest"})`
                       : route.drop_stop_id === route.hops[0]?.from_id
-                        ? `Direct ride from ${route.drop_stop_name.split(" (")[0]}`
+                        ? route.hops.length > 1
+                          ? `First-mile ride: ${route.drop_stop_name.split(" (")[0]} → ${route.hops[0]?.to_name.split(" (")[0] ?? "Hub"}`
+                          : `Direct ride from ${route.drop_stop_name.split(" (")[0]}`
                         : `Last-mile ride from ${route.drop_stop_name.split(" (")[0]} → ${route.hops[route.hops.length - 1]?.to_name.split(" (")[0] ?? "Dest"}`}
                   </div>
                   <div className="text-xs font-semibold text-slate-900">

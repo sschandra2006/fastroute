@@ -10,6 +10,7 @@ from typing import Literal
 from data.google_maps import LiveRoadRoute
 from data.live_flights import LiveFlightOffer
 from data.live_hubs import (
+    find_real_mmts_between,
     find_real_trains_between,
     get_airport_hubs,
     get_major_gateway_airport_ids,
@@ -61,6 +62,8 @@ class LegSpec:
     fare_band: tuple[float, float]
     points: list[tuple[float, float]]
     instructions: tuple[str, ...] = ()
+    sched_dep_hhmm: str = ""
+    sched_arr_hhmm: str = ""
 
 
 def road_estimate_km(a: StopNode, b: StopNode) -> float:
@@ -75,8 +78,48 @@ def traffic_status(delay_min: float) -> Literal["clear", "moderate", "heavy"]:
     return "clear"
 
 
+def _fmt_hhmm_12h(hhmm: str, day_diff: int = 0) -> str:
+    parts = hhmm.strip().split(":")
+    if len(parts) < 2:
+        return ""
+    try:
+        h, m = int(parts[0]), int(parts[1])
+    except ValueError:
+        return ""
+    if not (0 <= h <= 23 and 0 <= m <= 59):
+        return ""
+    suffix = f" (+{day_diff}d)" if day_diff > 0 else ""
+    period = "AM" if h < 12 else "PM"
+    h12 = h % 12 or 12
+    return f"{h12:02d}:{m:02d} {period}{suffix}"
+
+
+def _scheduled_board_window(
+    base_dt: datetime,
+    dep_offset_min: float,
+    sched_dep_hhmm: str,
+    sched_arr_hhmm: str = "",
+) -> str:
+    target_dt = base_dt + timedelta(minutes=dep_offset_min)
+    day_diff = max(0, (target_dt.date() - base_dt.date()).days)
+    dep_lbl = _fmt_hhmm_12h(sched_dep_hhmm, day_diff)
+    if not dep_lbl:
+        return ""
+    arr_lbl = _fmt_hhmm_12h(sched_arr_hhmm, day_diff) if sched_arr_hhmm else ""
+    if arr_lbl and arr_lbl != dep_lbl:
+        # Omit duplicate (+1d) on the left bound for compact display when both share the same day
+        left = arr_lbl.replace(f" (+{day_diff}d)", "") if day_diff > 0 else arr_lbl
+        return f"{left} – {dep_lbl}"
+    return dep_lbl
+
+
 def fmt_clock(base_dt: datetime, offset_min: float) -> str:
-    return (base_dt + timedelta(minutes=offset_min)).strftime("%I:%M %p")
+    target = base_dt + timedelta(minutes=offset_min)
+    clock = target.strftime("%I:%M %p")
+    day_diff = (target.date() - base_dt.date()).days
+    if day_diff > 0:
+        return f"{clock} (+{day_diff}d)"
+    return clock
 
 
 def hop_duration_range(duration_min: float, traffic_delay_min: float) -> tuple[int, int]:
@@ -89,8 +132,7 @@ def hop_duration_range(duration_min: float, traffic_delay_min: float) -> tuple[i
 def total_duration_range(hops: list[RouteHop]) -> tuple[int, int]:
     low = sum(h.duration_range_min[0] + int(h.wait_min) for h in hops)
     high = sum(
-        h.duration_range_min[1] + int(h.wait_min + (4 if h.wait_min > 0 else 0))
-        for h in hops
+        h.duration_range_min[1] + int(h.wait_min + (4 if h.wait_min > 0 else 0)) for h in hops
     )
     return (low, max(low + 2, high))
 
@@ -190,8 +232,22 @@ def assemble_hop_chain(
         dep = cursor + leg.wait_min
         arr = dep + leg.duration_min
         rng = hop_duration_range(leg.duration_min, leg.delay_min)
-        cum_low += int(leg.wait_min) + rng[0]
-        cum_high += int(leg.wait_min) + leg.wait_pad_high + rng[1]
+        wait_pad = leg.wait_pad_high if leg.wait_min > 0 else 0
+        board_low = cum_low + int(leg.wait_min)
+        board_high = cum_high + int(leg.wait_min) + wait_pad
+        cum_low = board_low + rng[0]
+        cum_high = board_high + rng[1]
+        sched_win = (
+            _scheduled_board_window(base_dt, dep, leg.sched_dep_hhmm, leg.sched_arr_hhmm)
+            if leg.sched_dep_hhmm
+            else ""
+        )
+        if sched_win:
+            depart_window = sched_win
+        elif board_high > board_low:
+            depart_window = f"{fmt_clock(base_dt, board_low)} – {fmt_clock(base_dt, board_high)}"
+        else:
+            depart_window = fmt_clock(base_dt, board_low)
         waived = mahalakshmi_eligible and leg.mode in {"ordinary", "metro_express"}
         hops.append(
             RouteHop(
@@ -213,6 +269,7 @@ def assemble_hop_chain(
                 depart_offset_min=round(dep, 1),
                 arrive_offset_min=round(arr, 1),
                 depart_time=fmt_clock(base_dt, dep),
+                depart_window=depart_window,
                 arrive_time=fmt_clock(base_dt, arr),
                 arrive_window=f"{fmt_clock(base_dt, cum_low)} – {fmt_clock(base_dt, cum_high)}",
                 fare_inr=0.0 if waived else leg.fare_inr,
@@ -369,7 +426,7 @@ def _rail_wait_min(
     wait = minutes_until_departure(departure_str, station_arrive_dt, min_buffer_min=20.0)
     if wait is None:
         return default_wait
-    return round(min(720.0, max(20.0, wait)), 1)
+    return round(min(1440.0, max(20.0, wait)), 1)
 
 
 def _rank_flights_for_time(
@@ -409,6 +466,10 @@ def _estimate_train_fare_band(rail_km: float, train_type: str = "") -> tuple[flo
         low_r = round(max(320.0, rail_km * 1.30))
         high_r = round(max(low_r + 220.0, rail_km * 2.15))
         return float(low_r), float(high_r)
+    if tp in {"PASS", "MEMU", "DEMU", "SUB"}:
+        low_r = round(max(20.0, rail_km * 0.22))
+        high_r = round(max(low_r + 25.0, rail_km * 0.45))
+        return float(low_r), float(high_r)
     low_r = round(max(95.0, rail_km * 0.45))
     high_r = round(max(low_r + 120.0, rail_km * 1.45))
     return float(low_r), float(high_r)
@@ -443,6 +504,8 @@ def _build_hub_chain_option(
         "Hub-Anchored Estimate",
     ] = "Hub-Anchored Estimate",
     weather: WeatherSnapshot | None = None,
+    core_sched_dep_hhmm: str = "",
+    core_sched_arr_hhmm: str = "",
 ) -> tuple[RouteOption, list[StopNode]]:
     node_a, node_b = hub_to_stop(hub_a), hub_to_stop(hub_b)
     legs: list[LegSpec] = []
@@ -478,6 +541,8 @@ def _build_hub_chain_option(
             fare_inr=core_fare_inr,
             fare_band=core_band_inr,
             points=core_points or arc_points(node_a.lat, node_a.lon, node_b.lat, node_b.lon, 24),
+            sched_dep_hhmm=core_sched_dep_hhmm,
+            sched_arr_hhmm=core_sched_arr_hhmm,
         )
     )
 
@@ -525,9 +590,7 @@ def _build_hub_chain_option(
             drop_stop_name=drop_stop.name if drop_quotes else None,
             drop_ridecheap=drop_quotes[0] if drop_quotes else None,
             drop_ridecheap_options=drop_quotes,
-            drop_ridecheap_groups=(
-                group_ridecheap_by_category(drop_quotes) if drop_quotes else []
-            ),
+            drop_ridecheap_groups=(group_ridecheap_by_category(drop_quotes) if drop_quotes else []),
             data_authenticity=data_authenticity,
             notes=notes,
         ),
@@ -587,7 +650,7 @@ def add_multimodal_options(
     opts: list[RouteOption] = []
     extra_stops: list[StopNode] = []
 
-    if direct_km <= 55.0:
+    if 1.5 <= direct_km <= 55.0:
         m_a = nearest_hub(origin_node.lat, origin_node.lon, m_hubs, 18.0)
         m_b = nearest_hub(dest_node.lat, dest_node.lon, m_hubs, 18.0)
         if (
@@ -599,12 +662,18 @@ def add_multimodal_options(
             m_km = dist_km(m_a[0].lat, m_a[0].lon, m_b[0].lat, m_b[0].lon)
             if 1.5 <= m_km <= 55.0:
                 brand = _metro_brand(m_a[0].id)
-                fare = float(min(60, max(15, round(10 + m_km * 2.5))))
+                m_track_km = round(max(2.0, m_km * 1.24), 1)
+                lines_a = {ln for ln in m_a[0].line.split(",") if ln}
+                lines_b = {ln for ln in m_b[0].line.split(",") if ln}
+                needs_interchange = bool(lines_a and lines_b and not (lines_a & lines_b))
+                xfer_pen = 4.5 if needs_interchange else 0.0
+                fare = float(min(75, max(12, round(10 + m_track_km * 2.8))))
                 m_wait, m_closed = _urban_rail_wait_min(base_dt, 6.0)
+                xfer_note = " (with line interchange)" if needs_interchange else ""
                 m_note = (
                     "Night closure (23:30–05:30): resumes at 05:30 AM."
                     if m_closed
-                    else "Traffic-free city metro corridor + feeder ride."
+                    else f"Traffic-free city metro corridor{xfer_note} + feeder ride."
                 )
                 opt, st = _build_hub_chain_option(
                     "metro_rail",
@@ -616,11 +685,11 @@ def add_multimodal_options(
                     m_b[0],
                     dest_node,
                     f"{brand} ({m_a[0].code} → {m_b[0].code})",
-                    max(2.0, m_km),
-                    round(max(8.0, m_km * 1.9), 1),
+                    m_track_km,
+                    round(max(8.0, m_track_km * 1.85 + xfer_pen), 1),
                     m_wait,
                     fare,
-                    (max(10.0, fare - 5.0), min(65.0, fare + 5.0)),
+                    (max(10.0, round(fare * 0.9)), min(75.0, fare + 5.0)),
                     req,
                     base_dt,
                     legs_map,
@@ -631,29 +700,71 @@ def add_multimodal_options(
                 opts.append(opt)
                 extra_stops.extend(st)
 
-    if direct_km <= 45.0:
+    if 2.0 <= direct_km <= 45.0:
         mm_a = nearest_hub(origin_node.lat, origin_node.lon, MMTS_HUBS, 12.0)
         mm_b = nearest_hub(dest_node.lat, dest_node.lon, MMTS_HUBS, 12.0)
         if mm_a and mm_b and mm_a[0].id != mm_b[0].id:
             mm_km = max(3.0, dist_km(mm_a[0].lat, mm_a[0].lon, mm_b[0].lat, mm_b[0].lon))
-            mm_wait, mm_closed = _urban_rail_wait_min(base_dt, 14.0)
-            mm_note = (
-                "Night closure (23:30–05:30): first MMTS departs 05:30 AM."
-                if mm_closed
-                else "Lowest-cost suburban rail via SCR MMTS + feeder ride."
-            )
+            mm_track_km = round(max(3.0, mm_km * 1.22), 1)
+            mm_station_dt = base_dt + timedelta(minutes=6.0)
+            real_mmts = find_real_mmts_between(mm_a[0].code, mm_b[0].code, depart_dt=mm_station_dt)
+            if real_mmts:
+                mm_t = real_mmts[0]
+                mm_wait_val = minutes_until_departure(
+                    mm_t.departure, mm_station_dt, min_buffer_min=4.0
+                )
+                mm_wait = round(
+                    min(240.0, max(4.0, mm_wait_val if mm_wait_val is not None else 18.0)), 1
+                )
+                mm_dur = mm_t.duration_min
+                mm_track_km = mm_t.distance_km
+                mm_title = f"MMTS #{mm_t.number} ({mm_a[0].code} → {mm_b[0].code})"
+                mm_core = f"SCR MMTS #{mm_t.number} ({mm_t.departure} → {mm_t.arrival})"
+                mm_note = (
+                    f"DataMeet SCR MMTS schedule #{mm_t.number} "
+                    f"({mm_t.departure}–{mm_t.arrival}) + feeder."
+                )
+                mm_auth: Literal["Open Dataset Timetable", "Hub-Anchored Estimate"] = (
+                    "Open Dataset Timetable"
+                )
+                mm_sched_dep = mm_t.departure
+                mm_sched_arr = mm_t.board_arrival
+            else:
+                mm_sched_dep = ""
+                mm_sched_arr = ""
+                mod = base_dt.hour * 60 + base_dt.minute
+                is_closed = 30 <= mod < 270
+                if is_closed:
+                    mm_wait = float(270 - mod)
+                elif (480 <= mod <= 660) or (1020 <= mod <= 1200):
+                    mm_wait = (
+                        18.0 if mm_a[0].line == "phase1" and mm_b[0].line == "phase1" else 40.0
+                    )
+                else:
+                    mm_wait = (
+                        35.0 if mm_a[0].line == "phase1" and mm_b[0].line == "phase1" else 55.0
+                    )
+                mm_dur = round(max(10.0, mm_track_km * 1.85), 1)
+                mm_title = f"MMTS Suburban Train ({mm_a[0].code} → {mm_b[0].code})"
+                mm_core = f"SCR MMTS Local ({mm_a[0].code} → {mm_b[0].code})"
+                mm_note = (
+                    "Night closure (00:30–04:30): first MMTS departs 04:30 AM."
+                    if is_closed
+                    else "Estimated SCR MMTS corridor + feeder ride (verify live NTES headway)."
+                )
+                mm_auth = "Hub-Anchored Estimate"
             opt, st = _build_hub_chain_option(
                 "mmts_rail",
-                f"MMTS Suburban Train ({mm_a[0].code} → {mm_b[0].code})",
+                mm_title,
                 "mmts",
                 "mmts_rail",
                 origin_node,
                 mm_a[0],
                 mm_b[0],
                 dest_node,
-                f"SCR MMTS Local ({mm_a[0].code} → {mm_b[0].code})",
-                mm_km,
-                round(max(10.0, mm_km * 1.75), 1),
+                mm_core,
+                mm_track_km,
+                mm_dur,
                 mm_wait,
                 10.0,
                 (5.0, 20.0),
@@ -661,7 +772,10 @@ def add_multimodal_options(
                 base_dt,
                 legs_map,
                 mm_note,
+                data_authenticity=mm_auth,
                 weather=weather,
+                core_sched_dep_hhmm=mm_sched_dep,
+                core_sched_arr_hhmm=mm_sched_arr,
             )
             opts.append(opt)
             extra_stops.extend(st)
@@ -686,10 +800,10 @@ def add_multimodal_options(
             side="dest",
         )
         if r_a and r_b and r_a[0].id != r_b[0].id:
-            first_mile_min = max(
-                15.0,
-                round(dist_km(origin_node.lat, origin_node.lon, r_a[0].lat, r_a[0].lon) * 2.2, 1),
+            _, fm_road_dur, _, _ = lookup_leg_metrics(
+                origin_node, hub_to_stop(r_a[0]), legs_map, bus_factor=1.0
             )
+            first_mile_min = max(10.0, fm_road_dur)
             station_arr_dt = base_dt + timedelta(minutes=first_mile_min)
             real_trains = find_real_trains_between(
                 r_a[0].lat,
@@ -701,6 +815,55 @@ def add_multimodal_options(
                 limit=4,
                 depart_dt=station_arr_dt,
             )
+            if not real_trains:
+                orig_cands = [(r_a[0], r_a[1])] + [
+                    (h, d)
+                    for h, d in top_hubs(origin_node.lat, origin_node.lon, r_hubs, 45.0, limit=6)
+                    if h.id != r_a[0].id
+                ]
+                dest_cands = [(r_b[0], r_b[1])] + [
+                    (h, d)
+                    for h, d in top_hubs(dest_node.lat, dest_node.lon, r_hubs, 55.0, limit=6)
+                    if h.id != r_b[0].id
+                ]
+                pair_cands: list[tuple[float, TransitHub, TransitHub]] = []
+                for alt_ra, d_ra in orig_cands[:6]:
+                    for alt_rb, d_rb in dest_cands[:6]:
+                        if alt_ra.id == alt_rb.id or (
+                            alt_ra.id == r_a[0].id and alt_rb.id == r_b[0].id
+                        ):
+                            continue
+                        if dist_km(alt_ra.lat, alt_ra.lon, alt_rb.lat, alt_rb.lon) < 25.0:
+                            continue
+                        pair_cands.append((d_ra + d_rb, alt_ra, alt_rb))
+                pair_cands.sort(key=lambda item: item[0])
+                for _, alt_ra, alt_rb in pair_cands[:20]:
+                    _, alt_fm_dur, _, _ = lookup_leg_metrics(
+                        origin_node, hub_to_stop(alt_ra), legs_map, bus_factor=1.0
+                    )
+                    alt_arr_dt = base_dt + timedelta(minutes=max(10.0, alt_fm_dur))
+                    alt_trains = find_real_trains_between(
+                        alt_ra.lat,
+                        alt_ra.lon,
+                        alt_rb.lat,
+                        alt_rb.lon,
+                        alt_ra.code,
+                        alt_rb.code,
+                        limit=4,
+                        depart_dt=alt_arr_dt,
+                    )
+                    if alt_trains:
+                        r_a = (
+                            alt_ra,
+                            dist_km(origin_node.lat, origin_node.lon, alt_ra.lat, alt_ra.lon),
+                        )
+                        r_b = (
+                            alt_rb,
+                            dist_km(dest_node.lat, dest_node.lon, alt_rb.lat, alt_rb.lon),
+                        )
+                        station_arr_dt = alt_arr_dt
+                        real_trains = alt_trains
+                        break
             # Only emit train routes backed by actual DataMeet timetable entries.
             # Never fabricate a direct train when no scheduled service connects A -> B.
             train_entries = real_trains[:3]
@@ -713,15 +876,22 @@ def add_multimodal_options(
                 t_dur = mt.duration_min
                 t_wait = (
                     _rail_wait_min(mt.departure, station_arr_dt, 35.0)
-                    if is_origin_start
+                    if is_origin_start or mt.halt_verified
                     else 35.0
                 )
+                tp_up = mt.train_type.strip().upper()
+                rail_label = (
+                    "Passenger Train"
+                    if tp_up in {"PASS", "MEMU", "DEMU", "SUB"}
+                    else "Express Train"
+                )
                 t_label = f"{mt.name} #{mt.number} ({r_a[0].code} → {r_b[0].code})"
-                t_title = f"Express Train ({r_a[0].code} → {r_b[0].code}) · #{mt.number}"
+                t_title = f"{rail_label} ({r_a[0].code} → {r_b[0].code}) · #{mt.number}"
                 t_note = (
-                    f"DataMeet Rail timetable #{mt.number} ({mt.from_code}→{mt.to_code}, "
-                    f"{mt.departure}–{mt.arrival}) + station transfers."
-                    if is_origin_start and mt.to_code == r_b[0].code
+                    f"DataMeet Rail timetable #{mt.number} "
+                    f"({mt.board_code or mt.from_code} {mt.departure} → "
+                    f"{mt.alight_code or mt.to_code} {mt.arrival}) + station transfers."
+                    if mt.halt_verified or (is_origin_start and mt.to_code == r_b[0].code)
                     else (
                         f"DataMeet Rail #{mt.number} ({mt.from_code}→{mt.to_code} corridor) — "
                         f"verify exact halt & departure time at {r_a[0].code} on IRCTC/NTES."
@@ -750,6 +920,8 @@ def add_multimodal_options(
                     core_points=mt.points,
                     data_authenticity="Open Dataset Timetable",
                     weather=weather,
+                    core_sched_dep_hhmm=mt.departure if mt.halt_verified else "",
+                    core_sched_arr_hhmm=mt.board_arrival if mt.halt_verified else "",
                 )
                 opts.append(opt)
                 extra_stops.extend(st)
@@ -826,6 +998,8 @@ def add_multimodal_options(
                             float(round((low_r0 + high_r0) / 2.0)),
                             (low_r0, high_r0),
                             mt0.points,
+                            sched_dep_hhmm=mt0.departure if mt0.halt_verified else "",
+                            sched_arr_hhmm=mt0.board_arrival if mt0.halt_verified else "",
                         )
                     )
                     arr_after_rail = base_dt + timedelta(
@@ -851,9 +1025,7 @@ def add_multimodal_options(
                     chops, ccl, cob, cpoly, _, ccur = assemble_hop_chain(
                         c_legs, base_dt, req.mahalakshmi_eligible
                     )
-                    mt_name = (
-                        f"Metro + Train ({m_orig[0].code} → {r_a[0].code} → {r_b[0].code})"
-                    )
+                    mt_name = f"Metro + Train ({m_orig[0].code} → {r_a[0].code} → {r_b[0].code})"
                     opts.append(
                         RouteOption(
                             id="metro_plus_train",
@@ -930,6 +1102,8 @@ def add_multimodal_options(
                     core_points=mt_gw.points,
                     data_authenticity="Open Dataset Timetable",
                     weather=weather,
+                    core_sched_dep_hhmm=mt_gw.departure if mt_gw.halt_verified else "",
+                    core_sched_arr_hhmm=mt_gw.board_arrival if mt_gw.halt_verified else "",
                 )
                 opts.append(opt_g)
                 extra_stops.extend(st_g)
@@ -1034,20 +1208,28 @@ def add_multimodal_options(
                         f_note,
                         data_authenticity=f_auth,
                         weather=weather,
+                        core_sched_dep_hhmm=(
+                            live_f.departure_iso[11:16]
+                            if live_f is not None and ":" in live_f.departure_iso[11:16]
+                            else ""
+                        ),
                     )
                     opts.append(opt)
                     extra_stops.extend(st)
 
         major_hubs = tuple(h for h in a_hubs if h.id in m_air_ids)
-        g_a = best_enroute_hub(
-            origin_node.lat,
-            origin_node.lon,
-            dest_node.lat,
-            dest_node.lon,
-            major_hubs,
-            320.0,
-            side="origin",
-        ) or a_a
+        g_a = (
+            best_enroute_hub(
+                origin_node.lat,
+                origin_node.lon,
+                dest_node.lat,
+                dest_node.lon,
+                major_hubs,
+                320.0,
+                side="origin",
+            )
+            or a_a
+        )
         g_b = best_enroute_hub(
             origin_node.lat,
             origin_node.lon,
@@ -1116,6 +1298,11 @@ def add_multimodal_options(
                         f"Major-airport corridor via {g_b[0].name} + highway shuttle.",
                         data_authenticity=g_auth,
                         weather=weather,
+                        core_sched_dep_hhmm=(
+                            live_gf.departure_iso[11:16]
+                            if live_gf is not None and ":" in live_gf.departure_iso[11:16]
+                            else ""
+                        ),
                     )
                     opts.append(opt_ga)
                     extra_stops.extend(st_ga)
@@ -1164,9 +1351,25 @@ def add_multimodal_options(
             opts.append(opt)
             extra_stops.extend(st)
 
-    for idx, tr in enumerate((transit_routes or [])[:2]):
+    dedup_transit: list[LiveRoadRoute] = []
+    seen_tr_sigs: set[tuple[object, ...]] = set()
+    for tr in transit_routes or []:
         if tr.distance_km < direct_km * 0.90:
             continue
+        sig = (
+            tuple(
+                (s.line_name, s.from_stop, s.to_stop, round(s.distance_km, 1))
+                for s in tr.transit_steps
+            ),
+            round(tr.distance_km, 1),
+            round(tr.live_duration_min, 0),
+        )
+        if sig in seen_tr_sigs:
+            continue
+        seen_tr_sigs.add(sig)
+        dedup_transit.append(tr)
+
+    for idx, tr in enumerate(dedup_transit[:2]):
         if tr.transit_steps:
             g_legs: list[LegSpec] = []
             has_subway = any("subway" in s.vehicle_type for s in tr.transit_steps)
@@ -1175,16 +1378,34 @@ def add_multimodal_options(
             )
             total_t_steps = max(1, sum(1 for s in tr.transit_steps if s.travel_mode == "TRANSIT"))
             per_step_fare = round(tr.fare_inr / total_t_steps, 1) if tr.fare_inr > 0 else 0.0
+            step_cursor_dt = base_dt
+            prev_arrival_iso = ""
             for s_idx, step in enumerate(tr.transit_steps):
                 p0 = step.points[0] if step.points else (origin_node.lat, origin_node.lon)
                 p1 = step.points[-1] if step.points else (dest_node.lat, dest_node.lon)
-                s_from = origin_node if s_idx == 0 else StopNode(
-                    id=f"GT_{idx}_{s_idx}A", name=step.from_stop, lat=p0[0], lon=p0[1],
-                    role="transfer_hub", modes=[step.vehicle_type.upper()],
+                s_from = (
+                    origin_node
+                    if s_idx == 0
+                    else StopNode(
+                        id=f"GT_{idx}_{s_idx}A",
+                        name=step.from_stop,
+                        lat=p0[0],
+                        lon=p0[1],
+                        role="transfer_hub",
+                        modes=[step.vehicle_type.upper()],
+                    )
                 )
-                s_to = dest_node if s_idx == len(tr.transit_steps) - 1 else StopNode(
-                    id=f"GT_{idx}_{s_idx}B", name=step.to_stop, lat=p1[0], lon=p1[1],
-                    role="transfer_hub", modes=[step.vehicle_type.upper()],
+                s_to = (
+                    dest_node
+                    if s_idx == len(tr.transit_steps) - 1
+                    else StopNode(
+                        id=f"GT_{idx}_{s_idx}B",
+                        name=step.to_stop,
+                        lat=p1[0],
+                        lon=p1[1],
+                        role="transfer_hub",
+                        modes=[step.vehicle_type.upper()],
+                    )
                 )
                 v_mode = (
                     "metro"
@@ -1204,6 +1425,38 @@ def add_multimodal_options(
                         else estimate_bus_fare(step.distance_km)[0]
                     )
                 )
+                s_wait = 0.0 if v_mode == "walk" else 4.0
+                if v_mode != "walk" and step.departure_iso:
+                    try:
+                        dep_dt = datetime.fromisoformat(step.departure_iso.replace("Z", "+00:00"))
+                        if dep_dt.tzinfo is None and step_cursor_dt.tzinfo is not None:
+                            dep_dt = dep_dt.replace(tzinfo=step_cursor_dt.tzinfo)
+                        if prev_arrival_iso:
+                            prev_dt = datetime.fromisoformat(
+                                prev_arrival_iso.replace("Z", "+00:00")
+                            )
+                            if prev_dt.tzinfo is None and dep_dt.tzinfo is not None:
+                                prev_dt = prev_dt.replace(tzinfo=dep_dt.tzinfo)
+                            diff_min = (dep_dt - prev_dt).total_seconds() / 60.0
+                            if 1.0 <= diff_min <= 90.0:
+                                s_wait = round(diff_min, 1)
+                        else:
+                            diff_min = (dep_dt - step_cursor_dt).total_seconds() / 60.0
+                            if 1.0 <= diff_min <= 45.0:
+                                s_wait = round(diff_min, 1)
+                    except ValueError:
+                        pass
+                if step.arrival_iso:
+                    prev_arrival_iso = step.arrival_iso
+                elif prev_arrival_iso:
+                    try:
+                        prev_dt = datetime.fromisoformat(prev_arrival_iso.replace("Z", "+00:00"))
+                        prev_arrival_iso = (
+                            prev_dt + timedelta(minutes=s_wait + step.duration_min)
+                        ).isoformat()
+                    except ValueError:
+                        pass
+                step_cursor_dt = step_cursor_dt + timedelta(minutes=s_wait + step.duration_min)
                 g_legs.append(
                     LegSpec(
                         from_node=s_from,
@@ -1215,7 +1468,7 @@ def add_multimodal_options(
                         distance_km=step.distance_km,
                         duration_min=step.duration_min,
                         delay_min=0.0,
-                        wait_min=4.0 if v_mode != "walk" else 0.0,
+                        wait_min=s_wait,
                         wait_pad_high=5,
                         fare_inr=s_fare,
                         fare_band=(s_fare, round(s_fare * 1.15)) if s_fare > 0 else (0.0, 0.0),
@@ -1234,9 +1487,7 @@ def add_multimodal_options(
                     name=f"Live Transit ({tr.summary})",
                     primary_mode=p_mode,
                     strategy=(
-                        "metro_rail"
-                        if has_subway
-                        else ("train" if has_rail else "direct_lateral")
+                        "metro_rail" if has_subway else ("train" if has_rail else "direct_lateral")
                     ),
                     stops=[hops[0].from_id, *[h.to_id for h in hops]],
                     polyline=polyline,
@@ -1457,6 +1708,16 @@ def build_city_hub_transfer_routes(
             else f"City Bus / Feeder ({hub.code} ↔ {local_short})"
         )
 
+        band1 = (
+            (max(25.0, round(f1 * 0.78)), round(f1 * 1.42))
+            if d1 > 45.0
+            else (max(15.0, f1 - max(5.0, round(f1 * 0.12))), f1 + max(5.0, round(f1 * 0.12)))
+        )
+        band2 = (
+            (max(25.0, round(f2 * 0.78)), round(f2 * 1.42))
+            if d2 > 45.0
+            else (max(15.0, f2 - max(5.0, round(f2 * 0.12))), f2 + max(5.0, round(f2 * 0.12)))
+        )
         legs = [
             LegSpec(
                 origin_node,
@@ -1469,7 +1730,7 @@ def build_city_hub_transfer_routes(
                 4.0,
                 4,
                 f1,
-                (max(15.0, f1 - max(5.0, round(f1 * 0.12))), f1 + max(5.0, round(f1 * 0.12))),
+                band1,
                 p1,
             ),
             LegSpec(
@@ -1483,7 +1744,7 @@ def build_city_hub_transfer_routes(
                 8.0,
                 6,
                 f2,
-                (max(15.0, f2 - max(5.0, round(f2 * 0.12))), f2 + max(5.0, round(f2 * 0.12))),
+                band2,
                 p2,
             ),
         ]
@@ -1536,10 +1797,18 @@ def build_city_hub_transfer_routes(
 
     # 3-hop Metro + Bus Hub option when the city endpoint has Metro near both terminal & user
     if direct_km >= 35.0:
-        hub_bus, near_orig = next(
-            ((h, no) for h, no in candidates if h.id == "B_MGBS"),
-            candidates[-1],
-        )
+        metro_cands: list[tuple[float, TransitHub, bool]] = []
+        for h, no in candidates:
+            mh = nearest_hub(h.lat, h.lon, m_hubs, 6.0)
+            if mh is not None:
+                c_end = origin_node if no else dest_node
+                metro_cands.append((dist_km(c_end.lat, c_end.lon, h.lat, h.lon), h, no))
+        if metro_cands:
+            _, hub_bus, near_orig = min(
+                metro_cands, key=lambda item: (item[0], 0 if item[1].id == "B_SC" else 1)
+            )
+        else:
+            hub_bus, near_orig = candidates[-1]
         city_end = origin_node if near_orig else dest_node
         m_city = nearest_hub(city_end.lat, city_end.lon, m_hubs, 18.0)
         m_hub = nearest_hub(hub_bus.lat, hub_bus.lon, m_hubs, 8.0)
@@ -1553,8 +1822,9 @@ def build_city_hub_transfer_routes(
             city_m_node = hub_to_stop(m_city[0])
             extra_stops.extend([bus_node, city_m_node])
             m_km = max(3.0, dist_km(m_city[0].lat, m_city[0].lon, m_hub[0].lat, m_hub[0].lon))
-            m_dur = round(m_km * 2.0, 1)
-            m_fare = float(min(60, max(20, round(10 + m_km * 2.5))))
+            m_track_km = round(max(3.0, m_km * 1.24), 1)
+            m_dur = round(m_track_km * 1.85, 1)
+            m_fare = float(min(75, max(12, round(10 + m_track_km * 2.8))))
             t_a, t_b = (origin_node, bus_node) if not near_orig else (bus_node, dest_node)
             t_km, t_dur, t_del, t_pts = lookup_leg_metrics(
                 t_a, t_b, road_legs, 1.14 * _bus_env_mult(weather)
@@ -1562,6 +1832,12 @@ def build_city_hub_transfer_routes(
             t_fare, _ = estimate_bus_fare(t_km)
             u_a, u_b = (city_end, city_m_node) if near_orig else (city_m_node, city_end)
             u_km, u_dur, u_del, u_pts = lookup_leg_metrics(u_a, u_b, road_legs, 1.05)
+            is_walk_feeder = u_km < 1.2
+            u_mode = "walk" if is_walk_feeder else "metro_express"
+            u_dur_adj = round(max(2.5, (u_km / 4.8) * 60.0), 1) if is_walk_feeder else u_dur
+            u_fare = 0.0 if is_walk_feeder else estimate_bus_fare(u_km)[0]
+            u_band = (0.0, 0.0) if is_walk_feeder else (max(15.0, u_fare - 10.0), u_fare + 10.0)
+            u_wait = 0.0 if is_walk_feeder else 4.0
 
             m_pts = _metro_corridor_polyline(m_city[0], m_hub[0], m_hubs)
             if near_orig:
@@ -1569,15 +1845,19 @@ def build_city_hub_transfer_routes(
                     LegSpec(
                         origin_node,
                         city_m_node,
-                        "metro_express",
-                        f"Feeder to {m_city[0].name}",
+                        u_mode,
+                        (
+                            f"Walk to {m_city[0].name}"
+                            if is_walk_feeder
+                            else f"Feeder to {m_city[0].name}"
+                        ),
                         u_km,
-                        u_dur,
-                        u_del,
-                        4.0,
-                        4,
-                        35.0,
-                        (25.0, 45.0),
+                        u_dur_adj,
+                        0.0 if is_walk_feeder else u_del,
+                        u_wait,
+                        2 if is_walk_feeder else 4,
+                        u_fare,
+                        u_band,
                         u_pts,
                     ),
                     LegSpec(
@@ -1585,13 +1865,13 @@ def build_city_hub_transfer_routes(
                         bus_node,
                         "metro",
                         f"Metro ({m_city[0].code} → {hub_bus.code})",
-                        m_km,
+                        m_track_km,
                         m_dur,
                         0.0,
                         6.0,
                         4,
                         m_fare,
-                        (max(15.0, m_fare - 5.0), m_fare + 5.0),
+                        (max(12.0, round(m_fare * 0.9)), min(75.0, m_fare + 5.0)),
                         m_pts,
                     ),
                     LegSpec(
@@ -1605,7 +1885,7 @@ def build_city_hub_transfer_routes(
                         10.0,
                         6,
                         t_fare,
-                        (round(t_fare * 0.88), round(t_fare * 1.12)),
+                        (round(t_fare * 0.78), round(t_fare * 1.42)),
                         t_pts,
                     ),
                 ]
@@ -1624,7 +1904,7 @@ def build_city_hub_transfer_routes(
                         5.0,
                         5,
                         t_fare,
-                        (round(t_fare * 0.88), round(t_fare * 1.12)),
+                        (round(t_fare * 0.78), round(t_fare * 1.42)),
                         t_pts,
                     ),
                     LegSpec(
@@ -1632,27 +1912,31 @@ def build_city_hub_transfer_routes(
                         city_m_node,
                         "metro",
                         f"Metro ({hub_bus.code} → {m_city[0].code})",
-                        m_km,
+                        m_track_km,
                         m_dur,
                         0.0,
                         8.0,
                         4,
                         m_fare,
-                        (max(15.0, m_fare - 5.0), m_fare + 5.0),
+                        (max(12.0, round(m_fare * 0.9)), min(75.0, m_fare + 5.0)),
                         list(reversed(m_pts)),
                     ),
                     LegSpec(
                         city_m_node,
                         dest_node,
-                        "metro_express",
-                        f"City Bus / Ride ({m_city[0].code} → {dst_short})",
+                        u_mode,
+                        (
+                            f"Walk ({m_city[0].code} → {dst_short})"
+                            if is_walk_feeder
+                            else f"City Bus / Ride ({m_city[0].code} → {dst_short})"
+                        ),
                         u_km,
-                        u_dur,
-                        u_del,
-                        5.0,
-                        4,
-                        35.0,
-                        (25.0, 45.0),
+                        u_dur_adj,
+                        0.0 if is_walk_feeder else u_del,
+                        0.0 if is_walk_feeder else 5.0,
+                        2 if is_walk_feeder else 4,
+                        u_fare,
+                        u_band,
                         u_pts,
                     ),
                 ]
@@ -1670,6 +1954,7 @@ def build_city_hub_transfer_routes(
                 req.luggage_mode,
                 req.night_safety,
                 weather=weather,
+                depart_dt=base_dt,
             )
             m_brand = _metro_brand(m_city[0].id)
             combo = RouteOption(

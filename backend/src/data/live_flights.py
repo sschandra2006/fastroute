@@ -182,7 +182,7 @@ async def fetch_live_flight_offers(
             pass
 
     offers: list[LiveFlightOffer] = []
-    async with httpx.AsyncClient(timeout=max(5.0, settings.http_timeout_seconds)) as client:
+    async with httpx.AsyncClient(timeout=max(8.0, settings.http_timeout_seconds)) as client:
         if settings.serpapi_key and not offers:
             try:
                 resp = await client.get(

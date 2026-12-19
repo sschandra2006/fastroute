@@ -1,7 +1,39 @@
-import { MapPin, Navigation, Pause, Play, RotateCcw } from "lucide-react";
+import { LocateFixed, MapPin, Navigation, Pause, Play, RotateCcw } from "lucide-react";
 import maplibregl from "maplibre-gl";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { RouteHop, RouteOption, StopNode } from "../types/api";
+
+function haversineKm(aLat: number, aLon: number, bLat: number, bLon: number): number {
+  const R = 6371;
+  const dLat = ((bLat - aLat) * Math.PI) / 180;
+  const dLon = ((bLon - aLon) * Math.PI) / 180;
+  const s1 = Math.sin(dLat / 2);
+  const s2 = Math.sin(dLon / 2);
+  const a =
+    s1 * s1 +
+    Math.cos((aLat * Math.PI) / 180) * Math.cos((bLat * Math.PI) / 180) * s2 * s2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function closestPointOnSegment(
+  pLat: number,
+  pLon: number,
+  aLat: number,
+  aLon: number,
+  bLat: number,
+  bLon: number,
+): { lat: number; lon: number; t: number; distKm: number } {
+  const dLat = bLat - aLat;
+  const dLon = bLon - aLon;
+  const denom = dLat * dLat + dLon * dLon;
+  const t =
+    denom > 1e-12
+      ? Math.max(0, Math.min(1, ((pLat - aLat) * dLat + (pLon - aLon) * dLon) / denom))
+      : 0;
+  const cLat = aLat + t * dLat;
+  const cLon = aLon + t * dLon;
+  return { lat: cLat, lon: cLon, t, distKm: haversineKm(pLat, pLon, cLat, cLon) };
+}
 
 interface MapCanvasProps {
   stops: StopNode[];
@@ -128,6 +160,7 @@ export function MapCanvas({
   const vehicleMarkerRef = useRef<maplibregl.Marker | null>(null);
   const [navProgress, setNavProgress] = useState(0);
   const [liveGps, setLiveGps] = useState<{ lat: number; lon: number } | null>(null);
+  const [followCamera, setFollowCamera] = useState(true);
 
   const activeRoute = useMemo(
     () => routes.find((r) => r.id === selectedRouteId) ?? routes[0],
@@ -137,6 +170,16 @@ export function MapCanvas({
   useEffect(() => {
     setNavProgress(0);
   }, [selectedRouteId]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const stopFollow = () => setFollowCamera(false);
+    map.on("dragstart", stopFollow);
+    return () => {
+      map.off("dragstart", stopFollow);
+    };
+  }, []);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -158,9 +201,7 @@ export function MapCanvas({
       setLiveGps(null);
       return;
     }
-    const timer = window.setInterval(() => {
-      setNavProgress((prev) => (prev >= 1 ? 0 : Math.min(1, prev + 0.012)));
-    }, 180);
+    setFollowCamera(true);
     let watchId: number | null = null;
     if (navigator.geolocation) {
       watchId = navigator.geolocation.watchPosition(
@@ -168,18 +209,29 @@ export function MapCanvas({
           setLiveGps({ lat: pos.coords.latitude, lon: pos.coords.longitude });
         },
         () => {
-          // Keep smooth route simulation fallback when device GPS is unavailable.
+          // Keep route simulation preview fallback only when device GPS is unavailable.
         },
-        { enableHighAccuracy: true, maximumAge: 5000 },
+        { enableHighAccuracy: true, maximumAge: 3000 },
       );
     }
     return () => {
-      window.clearInterval(timer);
       if (watchId !== null && navigator.geolocation) {
         navigator.geolocation.clearWatch(watchId);
       }
     };
   }, [navigating, activeRoute]);
+
+  useEffect(() => {
+    if (!navigating || liveGps || !activeRoute || activeRoute.polyline.length < 2) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setNavProgress((prev) => (prev >= 1 ? 0 : Math.min(1, prev + 0.012)));
+    }, 180);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [navigating, liveGps, activeRoute]);
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
@@ -386,6 +438,64 @@ export function MapCanvas({
     };
   }, [stops, routes, activeRoute, focusedHopStep, onSelectHop, pinMode]);
 
+  const gpsTracking = useMemo(() => {
+    if (!activeRoute || activeRoute.polyline.length < 2 || !liveGps) return null;
+    const pts = activeRoute.polyline;
+    let totalPolyKm = 0;
+    const segStarts: number[] = [0];
+    for (let i = 1; i < pts.length; i += 1) {
+      totalPolyKm += haversineKm(pts[i - 1][0], pts[i - 1][1], pts[i][0], pts[i][1]);
+      segStarts.push(totalPolyKm);
+    }
+    let bestDistKm = Infinity;
+    let bestCumKm = 0;
+    for (let i = 1; i < pts.length; i += 1) {
+      const segLen = segStarts[i] - segStarts[i - 1];
+      const proj = closestPointOnSegment(
+        liveGps.lat,
+        liveGps.lon,
+        pts[i - 1][0],
+        pts[i - 1][1],
+        pts[i][0],
+        pts[i][1],
+      );
+      if (proj.distKm < bestDistKm) {
+        bestDistKm = proj.distKm;
+        bestCumKm = segStarts[i - 1] + proj.t * segLen;
+      }
+    }
+    const progress = totalPolyKm > 0.05 ? Math.max(0, Math.min(1, bestCumKm / totalPolyKm)) : 0;
+    const totalHopKm = activeRoute.hops.reduce((acc, h) => acc + h.distance_km, 0);
+    const doneHopKm = progress * totalHopKm;
+    let accKm = 0;
+    let hop = activeRoute.hops[activeRoute.hops.length - 1] ?? null;
+    let distToHopEndKm = 0;
+    for (const h of activeRoute.hops) {
+      accKm += h.distance_km;
+      if (doneHopKm <= accKm || h === activeRoute.hops[activeRoute.hops.length - 1]) {
+        hop = h;
+        const endPt =
+          h.geometry.length > 0
+            ? h.geometry[h.geometry.length - 1]
+            : (() => {
+                const st = stops.find((s) => s.id === h.to_id);
+                return st ? ([st.lat, st.lon] as [number, number]) : null;
+              })();
+        distToHopEndKm = endPt
+          ? haversineKm(liveGps.lat, liveGps.lon, endPt[0], endPt[1])
+          : Math.max(0, accKm - doneHopKm);
+        break;
+      }
+    }
+    return {
+      progress,
+      offRouteMeters: Math.round(bestDistKm * 1000),
+      isOffRoute: bestDistKm > 0.25,
+      activeHop: hop,
+      distToHopEndKm: Math.round(distToHopEndKm * 10) / 10,
+    };
+  }, [activeRoute, liveGps, stops]);
+
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !activeRoute || activeRoute.polyline.length < 2) {
@@ -415,9 +525,17 @@ export function MapCanvas({
     } else {
       vehicleMarkerRef.current.setLngLat([lon, lat]);
     }
-  }, [navigating, navProgress, liveGps, activeRoute]);
+    if (liveGps && followCamera) {
+      map.easeTo({
+        center: [liveGps.lon, liveGps.lat],
+        zoom: Math.max(map.getZoom(), 14),
+        duration: 400,
+      });
+    }
+  }, [navigating, navProgress, liveGps, followCamera, activeRoute]);
 
   const activeNavHop = useMemo(() => {
+    if (gpsTracking?.activeHop) return gpsTracking.activeHop;
     if (!activeRoute || activeRoute.hops.length === 0) return null;
     const total = activeRoute.hops[activeRoute.hops.length - 1].arrive_offset_min || 1;
     const currentOffset = navProgress * total;
@@ -425,7 +543,7 @@ export function MapCanvas({
       activeRoute.hops.find((h) => currentOffset <= h.arrive_offset_min) ??
       activeRoute.hops[activeRoute.hops.length - 1]
     );
-  }, [activeRoute, navProgress]);
+  }, [activeRoute, navProgress, gpsTracking]);
 
   return (
     <div className="relative h-full w-full overflow-hidden bg-slate-100">
@@ -447,7 +565,11 @@ export function MapCanvas({
                   {activeNavHop.from_code} → {activeNavHop.to_code}
                 </strong>{" "}
                 · {activeNavHop.instructions?.[0] ?? shortStopName(activeNavHop.to_name)} (
-                {liveGps ? "Live GPS" : `${Math.round(navProgress * 100)}%`})
+                {gpsTracking
+                  ? gpsTracking.isOffRoute
+                    ? `Off route · ${gpsTracking.offRouteMeters}m`
+                    : `${gpsTracking.distToHopEndKm} km left · Live GPS`
+                  : `Preview ${Math.round(navProgress * 100)}%`})
               </span>
             ) : pinMode ? (
               <span className="text-green-700 font-semibold">
@@ -499,6 +621,15 @@ export function MapCanvas({
                 className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm hover:bg-slate-50"
               >
                 <RotateCcw className="h-3 w-3" /> Reset View
+              </button>
+            )}
+            {navigating && liveGps && !followCamera && (
+              <button
+                type="button"
+                onClick={() => setFollowCamera(true)}
+                className="inline-flex items-center gap-1 rounded-full border border-green-600 bg-white px-2.5 py-1.5 text-xs font-medium text-green-700 shadow-sm hover:bg-green-50"
+              >
+                <LocateFixed className="h-3 w-3" /> Re-center
               </button>
             )}
             <button

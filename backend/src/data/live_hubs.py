@@ -35,14 +35,14 @@ _CACHE_DIR = (
 )
 _STATIONS_INDEX_PATH = _CACHE_DIR / "rail_stations.json"
 _TRAINS_INDEX_PATH = _CACHE_DIR / "rail_trains.json"
+_SCHEDULES_INDEX_PATH = _CACHE_DIR / "rail_schedules.json"
 _AIRPORTS_INDEX_PATH = _CACHE_DIR / "airports_in.json"
 _TTL_SECONDS = 7 * 24 * 3600
 
-_DATAMEET_STATIONS_URL = (
-    "https://raw.githubusercontent.com/datameet/railways/master/stations.json"
-)
-_DATAMEET_TRAINS_URL = (
-    "https://raw.githubusercontent.com/datameet/railways/master/trains.json"
+_DATAMEET_STATIONS_URL = "https://raw.githubusercontent.com/datameet/railways/master/stations.json"
+_DATAMEET_TRAINS_URL = "https://raw.githubusercontent.com/datameet/railways/master/trains.json"
+_DATAMEET_SCHEDULES_URL = (
+    "https://raw.githubusercontent.com/datameet/railways/master/schedules.json"
 )
 _OURAIRPORTS_URL = "https://davidmegginson.github.io/ourairports-data/airports.csv"
 _OVERPASS_URL = "https://overpass-api.de/api/interpreter"
@@ -55,6 +55,7 @@ _DYNAMIC_RAIL_ALL: tuple[TransitHub, ...] = ()
 _DYNAMIC_AIRPORTS: tuple[TransitHub, ...] = ()
 _DYNAMIC_MAJOR_AIR_IDS: frozenset[str] = MAJOR_GATEWAY_AIRPORT_IDS
 _TRAIN_ROUTES: list[dict[str, object]] = []
+_TRAIN_SCHEDULES: dict[str, list[tuple[str, str, str, int]]] = {}
 
 _OVERPASS_CACHE: dict[tuple[float, float], tuple[float, list[TransitHub], list[TransitHub]]] = {}
 
@@ -73,6 +74,10 @@ class MatchedTrain:
     duration_min: float
     distance_km: float
     points: list[tuple[float, float]]
+    board_code: str = ""
+    board_arrival: str = ""
+    alight_code: str = ""
+    halt_verified: bool = False
 
 
 def _is_fresh(path: Path) -> bool:
@@ -95,9 +100,11 @@ def _build_indexes_sync(
     stations_bytes: bytes | None,
     trains_bytes: bytes | None,
     airports_bytes: bytes | None,
+    schedules_bytes: bytes | None = None,
 ) -> None:
     _CACHE_DIR.mkdir(parents=True, exist_ok=True)
     major_codes: set[str] = {h.code for h in RAIL_HUBS}
+    train_types_by_num: dict[str, str] = {}
 
     if trains_bytes:
         raw_trains = json.loads(trains_bytes).get("features", [])
@@ -113,6 +120,10 @@ def _build_indexes_sync(
                 continue
             fc = str(props.get("from_station_code") or "").strip()
             tc = str(props.get("to_station_code") or "").strip()
+            num = str(props.get("number") or "").strip()
+            tp = str(props.get("type") or "Exp").strip()
+            if num:
+                train_types_by_num[num] = tp
             if fc:
                 major_codes.add(fc)
             if tc:
@@ -124,9 +135,9 @@ def _build_indexes_sync(
             lons = [p[1] for p in pts]
             train_rows.append(
                 {
-                    "n": str(props.get("number") or ""),
+                    "n": num,
                     "nm": str(props.get("name") or "Express"),
-                    "tp": str(props.get("type") or "Exp"),
+                    "tp": tp,
                     "fc": fc,
                     "tc": tc,
                     "dep": str(props.get("departure") or "")[:5],
@@ -138,6 +149,39 @@ def _build_indexes_sync(
                 }
             )
         _TRAINS_INDEX_PATH.write_text(json.dumps(train_rows), encoding="utf-8")
+
+    if schedules_bytes:
+        raw_sched = json.loads(schedules_bytes)
+        by_train: dict[str, list[tuple[str, str, str, int]]] = {}
+        for row in raw_sched:
+            tn = str(row.get("train_number") or "").strip()
+            sc = str(row.get("station_code") or "").strip().upper()
+            if not tn or not sc:
+                continue
+            dep = str(row.get("departure") or "")
+            arr = str(row.get("arrival") or "")
+            dep5 = dep[:5] if dep and dep != "None" and ":" in dep else ""
+            arr5 = arr[:5] if arr and arr != "None" and ":" in arr else ""
+            day = int(row.get("day") or 1)
+            by_train.setdefault(tn, []).append((sc, dep5, arr5, day))
+        compact: dict[str, list[list[object]]] = {}
+        for tn, stops in by_train.items():
+            tp = train_types_by_num.get(tn, "")
+            is_local = tp in {"MMTS", "MEMU", "DEMU", "Pass", "Sub"} or tn.startswith(
+                ("47", "5", "6", "7")
+            )
+            filtered: list[list[object]] = []
+            for idx, (sc_s, dep_s, arr_s, day_i) in enumerate(stops):
+                if not dep_s and not arr_s:
+                    continue
+                is_endpoint = (not arr_s) or (not dep_s) or idx == 0 or idx == len(stops) - 1
+                if is_local or is_endpoint or (dep_s != arr_s):
+                    filtered.append([sc_s, dep_s or arr_s, arr_s or dep_s, day_i])
+            if len(filtered) >= 2:
+                compact[tn] = filtered
+        _SCHEDULES_INDEX_PATH.write_text(
+            json.dumps(compact, separators=(",", ":")), encoding="utf-8"
+        )
 
     if stations_bytes:
         raw_st = json.loads(stations_bytes).get("features", [])
@@ -195,7 +239,7 @@ def _build_indexes_sync(
 
 def _hydrate_from_disk() -> None:
     global _DYNAMIC_RAIL_MAJOR, _DYNAMIC_RAIL_ALL, _DYNAMIC_AIRPORTS
-    global _DYNAMIC_MAJOR_AIR_IDS, _TRAIN_ROUTES
+    global _DYNAMIC_MAJOR_AIR_IDS, _TRAIN_ROUTES, _TRAIN_SCHEDULES
 
     curated_r = {h.code: h for h in RAIL_HUBS}
     if _STATIONS_INDEX_PATH.exists():
@@ -228,6 +272,18 @@ def _hydrate_from_disk() -> None:
 
     if _TRAINS_INDEX_PATH.exists():
         _TRAIN_ROUTES = json.loads(_TRAINS_INDEX_PATH.read_text(encoding="utf-8"))
+
+    if _SCHEDULES_INDEX_PATH.exists():
+        raw_sched = json.loads(_SCHEDULES_INDEX_PATH.read_text(encoding="utf-8"))
+        _TRAIN_SCHEDULES = {
+            str(tn): [
+                (str(s[0]), str(s[1]), str(s[2]), int(s[3]))
+                for s in stops
+                if isinstance(s, list) and len(s) >= 4
+            ]
+            for tn, stops in raw_sched.items()
+            if isinstance(stops, list)
+        }
 
     curated_a = {h.code: h for h in AIRPORT_HUBS}
     if _AIRPORTS_INDEX_PATH.exists():
@@ -271,37 +327,41 @@ async def ensure_open_datasets_loaded(
             return
         need_st = not _is_fresh(_STATIONS_INDEX_PATH)
         need_tr = not _is_fresh(_TRAINS_INDEX_PATH)
+        need_sc = not _is_fresh(_SCHEDULES_INDEX_PATH)
         need_ap = not _is_fresh(_AIRPORTS_INDEX_PATH)
 
-        if (need_st or need_tr or need_ap) and settings and settings.s3_bucket:
+        if (need_st or need_tr or need_sc or need_ap) and settings and settings.s3_bucket:
             _CACHE_DIR.mkdir(parents=True, exist_ok=True)
             prefix = settings.s3_open_data_prefix
             for needed, path, s3_name in (
                 (need_st, _STATIONS_INDEX_PATH, f"{prefix}/rail_stations.json"),
                 (need_tr, _TRAINS_INDEX_PATH, f"{prefix}/rail_trains.json"),
+                (need_sc, _SCHEDULES_INDEX_PATH, f"{prefix}/rail_schedules.json"),
                 (need_ap, _AIRPORTS_INDEX_PATH, f"{prefix}/airports_in.json"),
             ):
                 if needed:
                     s3_obj = await asyncio.to_thread(s3_read_json, s3_name, settings)
                     if s3_obj is not None:
-                        await asyncio.to_thread(
-                            path.write_text, json.dumps(s3_obj), "utf-8"
-                        )
+                        await asyncio.to_thread(path.write_text, json.dumps(s3_obj), "utf-8")
             need_st = not _is_fresh(_STATIONS_INDEX_PATH)
             need_tr = not _is_fresh(_TRAINS_INDEX_PATH)
+            need_sc = not _is_fresh(_SCHEDULES_INDEX_PATH)
             need_ap = not _is_fresh(_AIRPORTS_INDEX_PATH)
 
-        if need_st or need_tr or need_ap:
+        if need_st or need_tr or need_ap or (need_sc and timeout_s >= 20.0):
             try:
                 async with httpx.AsyncClient(timeout=timeout_s) as client:
                     st_b: bytes | None = None
                     tr_b: bytes | None = None
+                    sc_b: bytes | None = None
                     ap_b: bytes | None = None
                     reqs = []
                     if need_st:
                         reqs.append(("st", client.get(_DATAMEET_STATIONS_URL)))
                     if need_tr:
                         reqs.append(("tr", client.get(_DATAMEET_TRAINS_URL)))
+                    if need_sc and timeout_s >= 20.0:
+                        reqs.append(("sc", client.get(_DATAMEET_SCHEDULES_URL)))
                     if need_ap:
                         reqs.append(("ap", client.get(_OURAIRPORTS_URL)))
                     resps = await asyncio.gather(*(r[1] for r in reqs), return_exceptions=True)
@@ -311,14 +371,17 @@ async def ensure_open_datasets_loaded(
                                 st_b = res.content
                             elif tag == "tr":
                                 tr_b = res.content
+                            elif tag == "sc":
+                                sc_b = res.content
                             elif tag == "ap":
                                 ap_b = res.content
-                    await asyncio.to_thread(_build_indexes_sync, st_b, tr_b, ap_b)
+                    await asyncio.to_thread(_build_indexes_sync, st_b, tr_b, ap_b, sc_b)
                     if settings and settings.s3_bucket:
                         prefix = settings.s3_open_data_prefix
                         for path, s3_name in (
                             (_STATIONS_INDEX_PATH, f"{prefix}/rail_stations.json"),
                             (_TRAINS_INDEX_PATH, f"{prefix}/rail_trains.json"),
+                            (_SCHEDULES_INDEX_PATH, f"{prefix}/rail_schedules.json"),
                             (_AIRPORTS_INDEX_PATH, f"{prefix}/airports_in.json"),
                         ):
                             if path.exists():
@@ -357,29 +420,89 @@ def get_major_gateway_airport_ids() -> frozenset[str]:
     return _DYNAMIC_MAJOR_AIR_IDS
 
 
+def _parse_hhmm_min(hhmm_str: str) -> int | None:
+    cleaned = hhmm_str.strip()
+    if not cleaned or ":" not in cleaned:
+        return None
+    parts = cleaned.split(":")
+    try:
+        h = int(parts[0])
+        m = int(parts[1])
+    except ValueError:
+        return None
+    if not (0 <= h <= 23 and 0 <= m <= 59):
+        return None
+    return h * 60 + m
+
+
+def _schedule_duration_min(
+    dep_hhmm: str,
+    dep_day: int,
+    arr_hhmm: str,
+    arr_day: int,
+) -> float | None:
+    d_min = _parse_hhmm_min(dep_hhmm)
+    a_min = _parse_hhmm_min(arr_hhmm)
+    if d_min is None or a_min is None:
+        return None
+    total = (max(1, arr_day) - max(1, dep_day)) * 1440 + (a_min - d_min)
+    if total < 0:
+        total += 1440
+    return float(total) if total > 0 else None
+
+
+def _is_plausible_rail_speed(dist_km_val: float, dur_min_val: float, train_type: str = "") -> bool:
+    if dur_min_val <= 0 or dist_km_val <= 0:
+        return False
+    avg_kmh = dist_km_val / (dur_min_val / 60.0)
+    max_kmh = 155.0 if train_type.strip().upper() in {"VB", "RAJ", "SHT", "DRNT"} else 130.0
+    return 12.0 <= avg_kmh <= max_kmh
+
+
 def minutes_until_departure(
     hhmm_str: str,
     station_arrive_dt: datetime,
     min_buffer_min: float = 20.0,
 ) -> float | None:
     """Return minutes until next daily scheduled departure after arriving at station."""
-    cleaned = hhmm_str.strip()
-    if not cleaned or ":" not in cleaned:
+    dep_total = _parse_hhmm_min(hhmm_str)
+    if dep_total is None:
         return None
-    parts = cleaned.split(":")
-    try:
-        dep_h = int(parts[0])
-        dep_m = int(parts[1])
-    except ValueError:
-        return None
-    if not (0 <= dep_h <= 23 and 0 <= dep_m <= 59):
-        return None
-    dep_total = dep_h * 60 + dep_m
     arr_total = station_arrive_dt.hour * 60 + station_arrive_dt.minute
     wait = (dep_total - arr_total) % 1440
     if wait < min_buffer_min:
         wait += 1440
     return float(wait)
+
+
+_IR_TRAIN_OVERRIDES: dict[str, tuple[str, str, str, str, str, dict[str, tuple[str, str, int]]]] = {
+    # Verified current Indian Railways renumbering for discontinued DataMeet 57123/57124
+    "57124": (
+        "17034",
+        "Singareni Express",
+        "Exp",
+        "SRUR",
+        "BDCR",
+        {
+            "MCI": ("13:40", "13:39", 1),
+            "RDM": ("13:55", "13:54", 1),
+            "PDPL": ("14:15", "14:14", 1),
+            "BDCR": ("20:20", "20:20", 1),
+        },
+    ),
+    "57123": (
+        "17033",
+        "Singareni Express",
+        "Exp",
+        "BDCR",
+        "SRUR",
+        {
+            "BDCR": ("06:00", "06:00", 1),
+            "RDM": ("11:05", "11:04", 1),
+            "MCI": ("11:25", "11:24", 1),
+        },
+    ),
+}
 
 
 def find_real_trains_between(
@@ -392,53 +515,193 @@ def find_real_trains_between(
     limit: int = 4,
     depart_dt: datetime | None = None,
 ) -> list[MatchedTrain]:
-    """Find real scheduled Indian Railways trains from DataMeet whose track connects A -> B."""
+    """Find real scheduled Indian Railways trains matching A -> B commercial halts & speeds."""
     if not _LOADED and _TRAINS_INDEX_PATH.exists():
         _hydrate_from_disk()
-    if not _TRAIN_ROUTES:
+    if not _TRAIN_ROUTES and not _TRAIN_SCHEDULES:
         return []
 
     direct = dist_km(a_lat, a_lon, b_lat, b_lon)
-    direct_hits: list[tuple[float, MatchedTrain]] = []
-    corridor_hits: list[tuple[float, MatchedTrain]] = []
+    a_norm = a_code.strip().upper() if a_code else ""
+    b_norm = b_code.strip().upper() if b_code else ""
+    routes_by_num = {str(r.get("n") or ""): r for r in _TRAIN_ROUTES if r.get("n")}
 
+    # Stage A: Exact commercial-halt schedule lookup (filters out non-halting trains)
+    if _TRAIN_SCHEDULES and a_norm and b_norm:
+        halt_hits: list[tuple[float, MatchedTrain]] = []
+        for tn, stops in _TRAIN_SCHEDULES.items():
+            row = routes_by_num.get(tn)
+            tp = str(row.get("tp") or "Exp") if row else "Exp"
+            if tp == "MMTS" or tn.startswith("47"):
+                continue
+            ia = next(
+                (
+                    i
+                    for i, s in enumerate(stops)
+                    if s[0] == a_norm and _parse_hhmm_min(s[1]) is not None
+                ),
+                None,
+            )
+            if ia is None:
+                continue
+            ib = next(
+                (
+                    i
+                    for i in range(ia + 1, len(stops))
+                    if stops[i][0] == b_norm and _parse_hhmm_min(stops[i][2]) is not None
+                ),
+                None,
+            )
+            if ib is None:
+                continue
+            dep_a = stops[ia][1]
+            arr_a = stops[ia][2] or dep_a
+            arr_b = stops[ib][2]
+            day_a = stops[ia][3]
+            day_b = stops[ib][3]
+            fc = str(row["fc"]) if row else stops[0][0]
+            tc = str(row["tc"]) if row else stops[-1][0]
+            name = str(row["nm"]) if row else f"Train #{tn}"
+            display_num = tn
+
+            override = _IR_TRAIN_OVERRIDES.get(tn)
+            if override is not None:
+                display_num, name, tp, fc, tc, stop_ov = override
+                if a_norm in stop_ov:
+                    dep_a, arr_a, day_a = stop_ov[a_norm]
+                if b_norm in stop_ov:
+                    _, arr_b, day_b = stop_ov[b_norm]
+
+            seg_dur = _schedule_duration_min(dep_a, day_a, arr_b, day_b)
+            if seg_dur is None or seg_dur < 15.0:
+                continue
+
+            pts_slice: list[tuple[float, float]] = [(a_lat, a_lon), (b_lat, b_lon)]
+            est_km = round(direct * 1.15, 1)
+
+            raw_pts = row.get("pts") if row else None
+            if isinstance(raw_pts, list) and len(raw_pts) >= 2:
+                pts_a: list[tuple[float, float]] = [
+                    (float(p[0]), float(p[1]))
+                    for p in raw_pts
+                    if isinstance(p, list) and len(p) >= 2
+                ]
+                if len(pts_a) >= 2:
+                    best_i = min(
+                        range(len(pts_a)),
+                        key=lambda k: dist_km(a_lat, a_lon, pts_a[k][0], pts_a[k][1]),
+                    )
+                    if best_i < len(pts_a) - 1:
+                        best_j = min(
+                            range(best_i + 1, len(pts_a)),
+                            key=lambda k: dist_km(b_lat, b_lon, pts_a[k][0], pts_a[k][1]),
+                        )
+                    else:
+                        best_j = best_i
+                    if best_j > best_i:
+                        pts_slice = pts_a[best_i : best_j + 1]
+                        cum_km = 0.0
+                        seg_km = 0.0
+                        for k in range(1, len(pts_a)):
+                            d_step = dist_km(
+                                pts_a[k - 1][0],
+                                pts_a[k - 1][1],
+                                pts_a[k][0],
+                                pts_a[k][1],
+                            )
+                            cum_km += d_step
+                            if best_i < k <= best_j:
+                                seg_km += d_step
+                        full_km = float(row.get("km") or 0.0) if row else 0.0  # type: ignore[arg-type]
+                        if fc == a_norm and tc == b_norm and full_km > 0:
+                            est_km = round(full_km, 1)
+                        elif full_km > 0 and cum_km > 0.1:
+                            est_km = round(max(direct * 1.02, full_km * (seg_km / cum_km)), 1)
+                        elif seg_km > 0:
+                            est_km = round(max(direct * 1.02, seg_km), 1)
+
+            if not _is_plausible_rail_speed(est_km, seg_dur, tp):
+                continue
+
+            wait_pen = 0.0
+            if depart_dt is not None:
+                w = minutes_until_departure(dep_a, depart_dt)
+                if w is not None:
+                    wait_pen = w * 0.70
+            tp_pen = 0.0 if tp in {"VB", "Raj", "Sht", "Drnt", "SF", "Exp"} else 45.0
+            score = seg_dur + wait_pen + tp_pen
+            halt_hits.append(
+                (
+                    score,
+                    MatchedTrain(
+                        number=display_num,
+                        name=name,
+                        train_type=tp,
+                        from_code=fc,
+                        to_code=tc,
+                        departure=dep_a,
+                        arrival=arr_b,
+                        duration_min=round(seg_dur, 1),
+                        distance_km=est_km,
+                        points=pts_slice,
+                        board_code=a_norm,
+                        board_arrival=arr_a,
+                        alight_code=b_norm,
+                        halt_verified=True,
+                    ),
+                )
+            )
+        halt_hits.sort(key=lambda item: item[0])
+        return [item[1] for item in halt_hits[:limit]]
+
+    # Stage B: Fallback polyline matching when schedule index is unavailable
+    combined_hits: list[tuple[float, MatchedTrain]] = []
     for row in _TRAIN_ROUTES:
         fc = str(row["fc"])
         tc = str(row["tc"])
+        tp = str(row["tp"])
+        if tp == "MMTS" or str(row["n"]).startswith("47"):
+            continue
+        dep_raw = str(row["dep"])
+        arr_raw = str(row["arr"])
+        if _parse_hhmm_min(dep_raw) is None or _parse_hhmm_min(arr_raw) is None:
+            continue
         pts_raw = row["pts"]
         if not isinstance(pts_raw, list) or len(pts_raw) < 2:
             continue
 
-        if a_code and b_code and fc == a_code and tc == b_code:
+        if a_norm and b_norm and fc == a_norm and tc == b_norm:
             pts = [(float(p[0]), float(p[1])) for p in pts_raw]
             dur = float(row["dur"])  # type: ignore[arg-type]
             km_v = float(row["km"])  # type: ignore[arg-type]
-            dep_str = str(row["dep"])
+            est_km = km_v if km_v > 0 else round(direct * 1.15, 1)
+            if not _is_plausible_rail_speed(est_km, dur, tp):
+                continue
             wait_pen = 0.0
             if depart_dt is not None:
-                w = minutes_until_departure(dep_str, depart_dt)
+                w = minutes_until_departure(dep_raw, depart_dt)
                 if w is not None:
                     wait_pen = w * 0.65
-            direct_hits.append(
+            combined_hits.append(
                 (
                     dur + wait_pen,
                     MatchedTrain(
                         number=str(row["n"]),
                         name=str(row["nm"]),
-                        train_type=str(row["tp"]),
+                        train_type=tp,
                         from_code=fc,
                         to_code=tc,
-                        departure=dep_str,
-                        arrival=str(row["arr"]),
+                        departure=dep_raw,
+                        arrival=arr_raw,
                         duration_min=dur,
-                        distance_km=km_v if km_v > 0 else round(direct * 1.15, 1),
+                        distance_km=est_km,
                         points=pts,
+                        board_code=fc,
+                        alight_code=tc,
+                        halt_verified=True,
                     ),
                 )
             )
-            continue
-
-        if len(direct_hits) >= max(limit, 8):
             continue
 
         bb = row["bb"]
@@ -474,10 +737,7 @@ def find_real_trains_between(
             if db < best_d_b:
                 best_d_b, best_j = db, idx
         if best_d_b <= 28.0 and best_j > best_i:
-            sub = [
-                (float(pts_raw[k][0]), float(pts_raw[k][1]))
-                for k in range(best_i, best_j + 1)
-            ]
+            sub = [(float(pts_raw[k][0]), float(pts_raw[k][1])) for k in range(best_i, best_j + 1)]
             if len(sub) >= 2:
                 cum_km = 0.0
                 seg_km = 0.0
@@ -497,13 +757,20 @@ def find_real_trains_between(
                     else (best_j - best_i) / max(1, len(pts_raw) - 1)
                 )
                 full_km = float(row["km"]) or max(cum_km, direct * 1.15)  # type: ignore[arg-type]
-                full_dur = float(row["dur"]) or max(45.0, (full_km / 60.0) * 60.0)  # type: ignore[arg-type]
+                full_dur = float(row["dur"]) or 0.0  # type: ignore[arg-type]
+                if (
+                    full_km <= 0
+                    or full_dur <= 30.0
+                    or not _is_plausible_rail_speed(full_km, full_dur, tp)
+                ):
+                    continue
                 est_km = round(max(direct * 1.02, full_km * seg_ratio), 1)
-                est_dur = round(max(45.0, full_dur * seg_ratio), 1)
-                dep_str = str(row["dep"])
+                est_dur = round(max(25.0, full_dur * seg_ratio), 1)
+                if not _is_plausible_rail_speed(est_km, est_dur, tp):
+                    continue
                 wait_pen = 0.0
-                if depart_dt is not None and a_code and fc == a_code:
-                    w = minutes_until_departure(dep_str, depart_dt)
+                if depart_dt is not None and a_norm and fc == a_norm:
+                    w = minutes_until_departure(dep_raw, depart_dt)
                     if w is not None:
                         wait_pen = w * 0.65
                 score = (
@@ -511,31 +778,108 @@ def find_real_trains_between(
                     + best_d_b
                     + est_km * 0.08
                     + wait_pen
-                    + (0.0 if row["tp"] in {"SF", "Exp"} else 30.0)
+                    + (0.0 if tp in {"SF", "Exp"} else 30.0)
                 )
-                corridor_hits.append(
+                combined_hits.append(
                     (
                         score,
                         MatchedTrain(
                             number=str(row["n"]),
                             name=str(row["nm"]),
-                            train_type=str(row["tp"]),
+                            train_type=tp,
                             from_code=fc,
                             to_code=tc,
-                            departure=dep_str,
-                            arrival=str(row["arr"]),
+                            departure=dep_raw,
+                            arrival=arr_raw,
                             duration_min=est_dur,
                             distance_km=est_km,
                             points=sub,
+                            board_code=fc,
+                            alight_code=tc,
+                            halt_verified=(fc == a_norm and tc == b_norm),
                         ),
                     )
                 )
 
-    if direct_hits:
-        direct_hits.sort(key=lambda item: item[0])
-        return [item[1] for item in direct_hits[:limit]]
-    corridor_hits.sort(key=lambda item: item[0])
-    return [item[1] for item in corridor_hits[:limit]]
+    combined_hits.sort(key=lambda item: item[0])
+    return [item[1] for item in combined_hits[:limit]]
+
+
+def find_real_mmts_between(
+    a_ir_code: str,
+    b_ir_code: str,
+    depart_dt: datetime | None = None,
+    limit: int = 3,
+) -> list[MatchedTrain]:
+    """Find real scheduled SCR MMTS suburban trains connecting two MMTS station codes."""
+    if not _LOADED and (_SCHEDULES_INDEX_PATH.exists() or _TRAINS_INDEX_PATH.exists()):
+        _hydrate_from_disk()
+    if not _TRAIN_SCHEDULES:
+        return []
+    a_norm = a_ir_code.strip().upper()
+    b_norm = b_ir_code.strip().upper()
+    routes_by_num = {str(r.get("n") or ""): r for r in _TRAIN_ROUTES if r.get("n")}
+    hits: list[tuple[float, MatchedTrain]] = []
+    for tn, stops in _TRAIN_SCHEDULES.items():
+        if not tn.startswith("47"):
+            continue
+        ia = next(
+            (
+                i
+                for i, s in enumerate(stops)
+                if s[0] == a_norm and _parse_hhmm_min(s[1]) is not None
+            ),
+            None,
+        )
+        if ia is None:
+            continue
+        ib = next(
+            (
+                i
+                for i in range(ia + 1, len(stops))
+                if stops[i][0] == b_norm and _parse_hhmm_min(stops[i][2]) is not None
+            ),
+            None,
+        )
+        if ib is None:
+            continue
+        dep_a = stops[ia][1]
+        arr_a = stops[ia][2] or dep_a
+        arr_b = stops[ib][2]
+        seg_dur = _schedule_duration_min(dep_a, stops[ia][3], arr_b, stops[ib][3])
+        if seg_dur is None or not (4.0 <= seg_dur <= 140.0):
+            continue
+        row = routes_by_num.get(tn)
+        name = str(row["nm"]) if row else f"SCR MMTS #{tn}"
+        wait = (
+            minutes_until_departure(dep_a, depart_dt, min_buffer_min=4.0)
+            if depart_dt is not None
+            else 15.0
+        )
+        wait_val = wait if wait is not None else 15.0
+        hits.append(
+            (
+                wait_val + seg_dur,
+                MatchedTrain(
+                    number=tn,
+                    name=name,
+                    train_type="MMTS",
+                    from_code=stops[0][0],
+                    to_code=stops[-1][0],
+                    departure=dep_a,
+                    arrival=arr_b,
+                    duration_min=round(seg_dur, 1),
+                    distance_km=round(max(3.0, seg_dur * 0.55), 1),
+                    points=[],
+                    board_code=a_norm,
+                    board_arrival=arr_a,
+                    alight_code=b_norm,
+                    halt_verified=True,
+                ),
+            )
+        )
+    hits.sort(key=lambda item: item[0])
+    return [item[1] for item in hits[:limit]]
 
 
 def _slug_code(name: str) -> str:

@@ -15,7 +15,32 @@ import {
 import { formatCostRange, formatDurationRange } from "../lib/api";
 import type { RouteOption } from "../types/api";
 
-type ModeFilter = "all" | "train" | "bus" | "airplane" | "metro" | "car";
+export type ModeFilter =
+  | "all"
+  | "bus"
+  | "train"
+  | "metro"
+  | "mmts"
+  | "airplane"
+  | "ship"
+  | "bike"
+  | "auto"
+  | "car"
+  | "walk";
+
+export const VEHICLE_FILTERS: { id: ModeFilter; label: string }[] = [
+  { id: "all", label: "All" },
+  { id: "bus", label: "Bus" },
+  { id: "train", label: "Train" },
+  { id: "metro", label: "Metro" },
+  { id: "mmts", label: "MMTS" },
+  { id: "airplane", label: "Flight" },
+  { id: "ship", label: "Ship" },
+  { id: "bike", label: "Bike" },
+  { id: "auto", label: "Auto" },
+  { id: "car", label: "Cab / Car" },
+  { id: "walk", label: "Walk" },
+];
 
 interface RouteCardsProps {
   routes: RouteOption[];
@@ -38,11 +63,62 @@ function VehicleIcon({ route }: { route: RouteOption }) {
   return <Bus className="h-5 w-5 text-green-700" />;
 }
 
+function splitServiceNumber(name: string): { base: string; badgeNum: string | null } {
+  const match = name.match(/^(.*?)\s*·\s*(#\S+)$/);
+  if (!match) return { base: name, badgeNum: null };
+  return { base: match[1], badgeNum: match[2] };
+}
+
+function mapModeToFilter(mode: string): Exclude<ModeFilter, "all"> {
+  if (mode === "train") return "train";
+  if (mode === "mmts") return "mmts";
+  if (mode === "metro") return "metro";
+  if (mode === "airplane") return "airplane";
+  if (mode === "ship") return "ship";
+  if (mode === "bike_taxi" || mode === "ridecheap") return "bike";
+  if (mode === "auto") return "auto";
+  if (mode === "cab" || mode === "car" || mode === "carpool") return "car";
+  if (mode === "walk") return "walk";
+  return "bus";
+}
+
+/** Determine the first vehicle a commuter actually enters from their origin (skipping initial walk). */
+export function getFirstVehicleFilter(route: RouteOption): Exclude<ModeFilter, "all"> {
+  const firstVehicleHop = route.hops.find((h) => h.mode !== "walk");
+  if (firstVehicleHop) return mapModeToFilter(firstVehicleHop.mode);
+  if (route.hops.length > 0 && route.hops.every((h) => h.mode === "walk")) return "walk";
+  return mapModeToFilter(route.primary_mode);
+}
+
+/** Place the fastest route #1, cheapest route #2 (if distinct), then all remaining routes. */
+export function orderRoutesTopTwo(routes: RouteOption[]): {
+  ordered: RouteOption[];
+  quickestRoute?: RouteOption;
+  cheapestRoute?: RouteOption;
+} {
+  if (routes.length === 0) return { ordered: [] };
+  const quickestRoute = routes.reduce((best, r) => {
+    if (r.expected_duration_min !== best.expected_duration_min) {
+      return r.expected_duration_min < best.expected_duration_min ? r : best;
+    }
+    return r.cost.total_cost_inr < best.cost.total_cost_inr ? r : best;
+  });
+  const cheapestRoute = routes.reduce((best, r) => {
+    if (r.cost.total_cost_inr !== best.cost.total_cost_inr) {
+      return r.cost.total_cost_inr < best.cost.total_cost_inr ? r : best;
+    }
+    return r.expected_duration_min < best.expected_duration_min ? r : best;
+  });
+  const topIds = new Set<string>([quickestRoute.id, cheapestRoute.id]);
+  const top: RouteOption[] =
+    cheapestRoute.id === quickestRoute.id ? [quickestRoute] : [quickestRoute, cheapestRoute];
+  const rest = routes.filter((r) => !topIds.has(r.id));
+  return { ordered: [...top, ...rest], quickestRoute, cheapestRoute };
+}
+
 function matchesModeFilter(route: RouteOption, filter: ModeFilter): boolean {
   if (filter === "all") return true;
-  if (filter === "train") return route.primary_mode === "train" || route.primary_mode === "mmts";
-  if (filter === "car") return route.primary_mode === "car" || route.primary_mode === "ridecheap";
-  return route.primary_mode === filter;
+  return getFirstVehicleFilter(route) === filter;
 }
 
 export function RouteCards({
@@ -53,37 +129,26 @@ export function RouteCards({
   const [modeFilter, setModeFilter] = useState<ModeFilter>("all");
 
   useEffect(() => {
-    if (modeFilter !== "all" && !routes.some((r) => matchesModeFilter(r, modeFilter))) {
-      setModeFilter("all");
-    }
-  }, [routes, modeFilter]);
+    setModeFilter("all");
+  }, [routes]);
 
-  const quickestRoute =
-    routes.length > 0
-      ? routes.reduce((best, r) =>
-          r.expected_duration_min < best.expected_duration_min ? r : best,
-        )
-      : undefined;
-  const cheapestRoute =
-    routes.length > 0
-      ? routes.reduce((best, r) =>
-          r.cost.total_cost_inr < best.cost.total_cost_inr ? r : best,
-        )
-      : undefined;
+  const { ordered: allOrdered, quickestRoute, cheapestRoute } = orderRoutesTopTwo(routes);
+  const filteredRoutes = allOrdered.filter((r) => matchesModeFilter(r, modeFilter));
+  const {
+    ordered: visibleRoutes,
+    quickestRoute: visibleQuickest,
+    cheapestRoute: visibleCheapest,
+  } = orderRoutesTopTwo(filteredRoutes);
 
-  const filterChips: { id: ModeFilter; label: string }[] = [{ id: "all", label: "All" }];
-  if (routes.some((r) => matchesModeFilter(r, "train")))
-    filterChips.push({ id: "train", label: "Train" });
-  if (routes.some((r) => matchesModeFilter(r, "bus")))
-    filterChips.push({ id: "bus", label: "Bus" });
-  if (routes.some((r) => matchesModeFilter(r, "airplane")))
-    filterChips.push({ id: "airplane", label: "Flight" });
-  if (routes.some((r) => matchesModeFilter(r, "metro")))
-    filterChips.push({ id: "metro", label: "Metro" });
-  if (routes.some((r) => matchesModeFilter(r, "car")))
-    filterChips.push({ id: "car", label: "Drive / Ride" });
+  const counts = new Map<ModeFilter, number>();
+  counts.set("all", routes.length);
+  for (const r of routes) {
+    const f = getFirstVehicleFilter(r);
+    counts.set(f, (counts.get(f) ?? 0) + 1);
+  }
 
-  const visibleRoutes = routes.filter((r) => matchesModeFilter(r, modeFilter));
+  const activeFilterLabel =
+    VEHICLE_FILTERS.find((c) => c.id === modeFilter)?.label ?? "All";
 
   return (
     <div>
@@ -107,71 +172,99 @@ export function RouteCards({
           </button>
         </div>
       )}
-      {filterChips.length > 2 && (
-        <div
-          role="group"
-          aria-label="Filter routes by mode"
-          className="flex items-center gap-1.5 overflow-x-auto border-b border-slate-100 px-3 py-1.5"
-        >
-          {filterChips.map((chip) => {
-            const active = modeFilter === chip.id;
-            return (
-              <button
-                key={chip.id}
-                type="button"
-                aria-pressed={active}
-                onClick={() => setModeFilter(chip.id)}
-                className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
-                  active
-                    ? "bg-green-600 text-white"
-                    : "bg-slate-100 text-slate-600 hover:bg-slate-200/70"
-                }`}
-              >
-                {chip.label}
-              </button>
-            );
-          })}
+      {routes.length > 0 && (
+        <div className="border-b border-slate-100 px-3 py-1.5">
+          <div className="mb-1 text-[10px] font-medium text-slate-400">
+            First vehicle from your location
+          </div>
+          <div
+            role="group"
+            aria-label="Filter routes by first vehicle"
+            className="flex items-center gap-1.5 overflow-x-auto pb-0.5"
+          >
+            {VEHICLE_FILTERS.map((chip) => {
+              const active = modeFilter === chip.id;
+              const count = counts.get(chip.id) ?? 0;
+              return (
+                <button
+                  key={chip.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setModeFilter(chip.id)}
+                  className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
+                    active
+                      ? "bg-green-600 text-white"
+                      : count > 0
+                        ? "bg-slate-100 text-slate-700 hover:bg-slate-200/70"
+                        : "bg-slate-50 text-slate-400 hover:bg-slate-100"
+                  }`}
+                >
+                  {chip.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
       <div className="divide-y divide-slate-100 px-3 py-2">
-      {visibleRoutes.map((route) => {
-        const isSelected = route.id === selectedRouteId;
-        const finalArriveWindow = route.hops[route.hops.length - 1]?.arrive_window;
-        const maxHopDelay = Math.max(0, ...route.hops.map((h) => h.traffic_delay_min));
+        {visibleRoutes.length === 0 && modeFilter !== "all" && (
+          <div className="rounded-xl border border-slate-100 bg-slate-50 px-3.5 py-4 text-center text-xs text-slate-500">
+            No routes start with <span className="font-semibold text-slate-700">{activeFilterLabel}</span>{" "}
+            from this location.
+          </div>
+        )}
+        {visibleRoutes.map((route) => {
+          const isSelected = route.id === selectedRouteId;
+          const finalArriveWindow = route.hops[route.hops.length - 1]?.arrive_window;
+          const maxHopDelay = Math.max(0, ...route.hops.map((h) => h.traffic_delay_min));
+          const { base: titleBase, badgeNum } = splitServiceNumber(route.name);
+          const isTopQuickest =
+            modeFilter === "all"
+              ? route.id === quickestRoute?.id
+              : route.id === visibleQuickest?.id;
+          const isTopCheapest =
+            modeFilter === "all"
+              ? route.id === cheapestRoute?.id
+              : route.id === visibleCheapest?.id;
 
-        return (
-          <button
-            key={route.id}
-            type="button"
-            aria-pressed={isSelected}
-            onClick={() => onInspectRoute(route.id)}
-            className={`my-1.5 flex w-full items-center justify-between gap-3 rounded-2xl px-3.5 py-3 text-left transition ${
-              isSelected
-                ? "border-[1.5px] border-green-600 bg-white shadow-xs"
-                : "border border-transparent bg-white hover:bg-slate-50/70"
-            }`}
-          >
-            <div className="flex min-w-0 items-center gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-100">
-                <VehicleIcon route={route} />
-              </div>
-
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="truncate text-sm font-semibold text-slate-900">
-                    {route.name}
-                  </span>
-                  {(route.badge === "Fastest" || route.id === quickestRoute?.id) && (
-                    <span className="rounded bg-green-100 px-1.5 py-0.5 text-[10px] font-semibold text-green-800">
-                      Quickest
-                    </span>
-                  )}
-                  {(route.badge === "Cheapest" || route.id === cheapestRoute?.id) && (
-                    <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
-                      Cheapest
-                    </span>
-                  )}
+          return (
+            <button
+              key={route.id}
+              type="button"
+              aria-pressed={isSelected}
+              onClick={() => onInspectRoute(route.id)}
+              className={`my-1.5 flex w-full items-center justify-between gap-3 rounded-2xl px-3.5 py-3 text-left transition ${
+                isSelected
+                  ? "border-[1.5px] border-green-600 bg-white shadow-xs"
+                  : "border border-transparent bg-white hover:bg-slate-50/70"
+              }`}
+            >
+              <div className="flex min-w-0 items-center gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-100">
+                  <VehicleIcon route={route} />
                 </div>
+
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="truncate text-sm font-semibold text-slate-900">
+                      {titleBase}
+                    </span>
+                    {badgeNum && (
+                      <span className="shrink-0 rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold text-blue-800">
+                        {badgeNum}
+                      </span>
+                    )}
+                    {isTopQuickest && (
+                      <span className="rounded bg-green-100 px-1.5 py-0.5 text-[10px] font-semibold text-green-800">
+                        Quickest
+                      </span>
+                    )}
+                    {isTopCheapest && (
+                      <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
+                        Cheapest
+                      </span>
+                    )}
+                  </div>
 
                 <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
                   <span>{formatDurationRange(route.duration_range_min)}</span>

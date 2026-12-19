@@ -18,18 +18,15 @@ class TransitHub:
     lon: float
     kind: Literal["bus", "metro", "mmts", "train", "airplane", "ship"]
     intercity: bool = True
+    line: str = ""
 
 
 BUS_HUBS: tuple[TransitHub, ...] = (
     # Hyderabad / Telangana
     TransitHub("B_SC", "SC/JBS", "Secunderabad / JBS Bus Hub", 17.4483, 78.4983, "bus"),
     TransitHub("B_MGBS", "MGBS", "MGBS Bus Terminal (Imlibun)", 17.3782, 78.4804, "bus"),
-    TransitHub(
-        "B_MYP", "MYP", "Miyapur Bus & Metro Hub", 17.4968, 78.3731, "bus", intercity=False
-    ),
-    TransitHub(
-        "B_UPL", "UPL", "Uppal Bus & Metro Hub", 17.4018, 78.5602, "bus", intercity=False
-    ),
+    TransitHub("B_MYP", "MYP", "Miyapur Bus & Metro Hub", 17.4968, 78.3731, "bus", intercity=False),
+    TransitHub("B_UPL", "UPL", "Uppal Bus & Metro Hub", 17.4018, 78.5602, "bus", intercity=False),
     TransitHub(
         "B_LBN", "LBN", "LB Nagar Bus & Metro Hub", 17.3497, 78.5477, "bus", intercity=False
     ),
@@ -84,38 +81,133 @@ BUS_HUBS: tuple[TransitHub, ...] = (
 )
 
 METRO_HUBS: tuple[TransitHub, ...] = (
-    # Hyderabad Metro
-    TransitHub("M_JBS", "JBS", "JBS Parade Ground Metro", 17.4452, 78.4979, "metro"),
-    TransitHub("M_SEC", "SEC-M", "Secunderabad East/West Metro", 17.4344, 78.5018, "metro"),
-    TransitHub("M_AMP", "AMP", "Ameerpet Metro Interchange", 17.4375, 78.4483, "metro"),
-    TransitHub("M_HTC", "HTC", "Hitec City Metro", 17.4486, 78.3832, "metro"),
-    TransitHub("M_MYP", "MYP", "Miyapur Metro", 17.4968, 78.3731, "metro"),
-    TransitHub("M_KPHB", "KPHB", "KPHB Colony Metro", 17.4939, 78.4017, "metro"),
-    TransitHub("M_MGBS", "MGBS", "MGBS Metro Interchange", 17.3782, 78.4804, "metro"),
-    TransitHub("M_LBN", "LBN", "LB Nagar Metro", 17.3497, 78.5477, "metro"),
-    TransitHub("M_UPL", "UPL", "Uppal Metro", 17.4018, 78.5602, "metro"),
-    TransitHub("M_PAR", "PAR", "Paradise Metro", 17.4435, 78.4851, "metro"),
-    # Delhi NCR Metro
-    TransitHub("M_DEL_RC", "RC-M", "Rajiv Chowk Metro (Delhi)", 28.6328, 77.2197, "metro"),
-    TransitHub("M_DEL_KG", "KG-M", "Kashmere Gate Metro (Delhi)", 28.6675, 77.2282, "metro"),
-    TransitHub("M_DEL_HK", "HK-M", "Hauz Khas Metro (Delhi)", 28.5433, 77.2066, "metro"),
-    TransitHub("M_DEL_ND", "NDLS-M", "New Delhi Metro", 28.6429, 77.2215, "metro"),
-    TransitHub("M_DEL_BG", "BG-M", "Botanical Garden Metro (Noida)", 28.5641, 77.3342, "metro"),
+    # Hyderabad Metro: Red (Miyapur–LB Nagar), Blue (Nagole–Raidurg), Green (JBS–MGBS)
+    TransitHub("M_MYP", "MYP", "Miyapur Metro", 17.4968, 78.3731, "metro", line="red"),
+    TransitHub("M_JNTU", "JNTU", "JNTU College Metro", 17.4987, 78.3887, "metro", line="red"),
+    TransitHub("M_KPHB", "KPHB", "KPHB Colony Metro", 17.4939, 78.4017, "metro", line="red"),
+    TransitHub("M_KUK", "KUK", "Kukatpally Metro", 17.4851, 78.4116, "metro", line="red"),
+    TransitHub("M_BAL", "BAL", "Balanagar Metro", 17.4765, 78.4216, "metro", line="red"),
+    TransitHub("M_MSP", "MSP", "Moosapet Metro", 17.4694, 78.4267, "metro", line="red"),
+    TransitHub("M_ERG", "ERG", "Erragadda Metro", 17.4567, 78.4337, "metro", line="red"),
+    TransitHub("M_SRN", "SRN", "SR Nagar Metro", 17.4437, 78.4418, "metro", line="red"),
     TransitHub(
-        "M_DEL_HC", "HDA-M", "Millennium City Centre Metro (Gurugram)", 28.4593, 77.0724, "metro"
+        "M_AMP", "AMP", "Ameerpet Metro Interchange", 17.4375, 78.4483, "metro", line="red,blue"
+    ),
+    TransitHub("M_PNJ", "PNJ", "Punjagutta Metro", 17.4288, 78.4513, "metro", line="red"),
+    TransitHub("M_KRT", "KRT", "Khairatabad Metro", 17.4106, 78.4606, "metro", line="red"),
+    TransitHub("M_LKD", "LKD", "Lakdikapul Metro", 17.4048, 78.4642, "metro", line="red"),
+    TransitHub("M_NAM", "NAM-M", "Nampally Metro", 17.3921, 78.4702, "metro", line="red"),
+    TransitHub(
+        "M_MGBS", "MGBS", "MGBS Metro Interchange", 17.3782, 78.4804, "metro", line="red,green"
+    ),
+    TransitHub("M_MLK", "MLK-M", "Malakpet Metro", 17.3772, 78.4945, "metro", line="red"),
+    TransitHub("M_DSN", "DSN", "Dilsukhnagar Metro", 17.3688, 78.5257, "metro", line="red"),
+    TransitHub("M_LBN", "LBN", "LB Nagar Metro", 17.3497, 78.5477, "metro", line="red"),
+    TransitHub("M_NGL", "NGL", "Nagole Metro", 17.3908, 78.5594, "metro", line="blue"),
+    TransitHub("M_UPL", "UPL", "Uppal Metro", 17.4018, 78.5602, "metro", line="blue"),
+    TransitHub("M_HBS", "HBS", "Habsiguda Metro", 17.4198, 78.5396, "metro", line="blue"),
+    TransitHub("M_TRN", "TRN", "Tarnaka Metro", 17.4282, 78.5322, "metro", line="blue"),
+    TransitHub("M_SEC", "SEC-M", "Secunderabad East Metro", 17.4344, 78.5018, "metro", line="blue"),
+    TransitHub(
+        "M_JBS", "JBS", "JBS Parade Ground Metro", 17.4452, 78.4979, "metro", line="blue,green"
+    ),
+    TransitHub("M_PAR", "PAR", "Paradise Metro", 17.4435, 78.4851, "metro", line="blue"),
+    TransitHub("M_BGP", "BGP-M", "Begumpet Metro", 17.4374, 78.4582, "metro", line="blue"),
+    TransitHub(
+        "M_JHC", "JHC", "Jubilee Hills Check Post Metro", 17.4288, 78.4126, "metro", line="blue"
+    ),
+    TransitHub("M_MDP", "MDP", "Madhapur Metro", 17.4372, 78.3982, "metro", line="blue"),
+    TransitHub("M_DGC", "DGC", "Durgam Cheruvu Metro", 17.4426, 78.3877, "metro", line="blue"),
+    TransitHub("M_HTC", "HTC", "Hitec City Metro", 17.4486, 78.3832, "metro", line="blue"),
+    TransitHub("M_RDG", "RDG", "Raidurg Metro", 17.4422, 78.3775, "metro", line="blue"),
+    TransitHub(
+        "M_SECW", "SECW-M", "Secunderabad West Metro", 17.4337, 78.4995, "metro", line="green"
+    ),
+    TransitHub("M_RTC", "RTC-M", "RTC Cross Roads Metro", 17.4068, 78.4969, "metro", line="green"),
+    TransitHub("M_NRG", "NRG-M", "Narayanaguda Metro", 17.3945, 78.4895, "metro", line="green"),
+    # Delhi NCR Metro
+    TransitHub(
+        "M_DEL_RC",
+        "RC-M",
+        "Rajiv Chowk Metro (Delhi)",
+        28.6328,
+        77.2197,
+        "metro",
+        line="blue,yellow",
+    ),
+    TransitHub(
+        "M_DEL_KG",
+        "KG-M",
+        "Kashmere Gate Metro (Delhi)",
+        28.6675,
+        77.2282,
+        "metro",
+        line="red,yellow,violet",
+    ),
+    TransitHub(
+        "M_DEL_HK",
+        "HK-M",
+        "Hauz Khas Metro (Delhi)",
+        28.5433,
+        77.2066,
+        "metro",
+        line="yellow,magenta",
+    ),
+    TransitHub(
+        "M_DEL_ND", "NDLS-M", "New Delhi Metro", 28.6429, 77.2215, "metro", line="yellow,airport"
+    ),
+    TransitHub(
+        "M_DEL_BG",
+        "BG-M",
+        "Botanical Garden Metro (Noida)",
+        28.5641,
+        77.3342,
+        "metro",
+        line="blue,magenta",
+    ),
+    TransitHub(
+        "M_DEL_HC",
+        "HDA-M",
+        "Millennium City Centre Metro (Gurugram)",
+        28.4593,
+        77.0724,
+        "metro",
+        line="yellow",
     ),
     # Mumbai Metro
-    TransitHub("M_BOM_GH", "GHK-M", "Ghatkopar Metro (Mumbai)", 19.0867, 72.9081, "metro"),
-    TransitHub("M_BOM_AN", "AND-M", "Andheri Metro (Mumbai)", 19.1197, 72.8464, "metro"),
-    TransitHub("M_BOM_BK", "BKC-M", "BKC Metro (Mumbai)", 19.0653, 72.8682, "metro"),
-    TransitHub("M_BOM_DD", "DAD-M", "Dadar Metro (Mumbai)", 19.0178, 72.8432, "metro"),
+    TransitHub(
+        "M_BOM_GH", "GHK-M", "Ghatkopar Metro (Mumbai)", 19.0867, 72.9081, "metro", line="l1"
+    ),
+    TransitHub(
+        "M_BOM_AN", "AND-M", "Andheri Metro (Mumbai)", 19.1197, 72.8464, "metro", line="l1,l2a"
+    ),
+    TransitHub("M_BOM_BK", "BKC-M", "BKC Metro (Mumbai)", 19.0653, 72.8682, "metro", line="l3"),
+    TransitHub("M_BOM_DD", "DAD-M", "Dadar Metro (Mumbai)", 19.0178, 72.8432, "metro", line="l3"),
     # Bengaluru Metro (Namma Metro)
     TransitHub(
-        "M_BLR_MJ", "MJ-M", "Nadaprabhu Kempegowda Majestic Metro", 12.9756, 77.5728, "metro"
+        "M_BLR_MJ",
+        "MJ-M",
+        "Nadaprabhu Kempegowda Majestic Metro",
+        12.9756,
+        77.5728,
+        "metro",
+        line="purple,green",
     ),
-    TransitHub("M_BLR_MG", "MG-M", "MG Road Metro (Bengaluru)", 12.9755, 77.6066, "metro"),
-    TransitHub("M_BLR_IN", "IND-M", "Indiranagar Metro (Bengaluru)", 12.9784, 77.6387, "metro"),
-    TransitHub("M_BLR_WF", "WFD-M", "Whitefield Kadugodi Metro", 12.9956, 77.7575, "metro"),
+    TransitHub(
+        "M_BLR_MG", "MG-M", "MG Road Metro (Bengaluru)", 12.9755, 77.6066, "metro", line="purple"
+    ),
+    TransitHub(
+        "M_BLR_IN",
+        "IND-M",
+        "Indiranagar Metro (Bengaluru)",
+        12.9784,
+        77.6387,
+        "metro",
+        line="purple",
+    ),
+    TransitHub(
+        "M_BLR_WF", "WFD-M", "Whitefield Kadugodi Metro", 12.9956, 77.7575, "metro", line="purple"
+    ),
     # Chennai, Kolkata, Pune, Kochi, Ahmedabad, Jaipur, Nagpur, Lucknow
     TransitHub("M_MAA_C", "MAA-M", "Puratchi Thalaivar Central Metro", 13.0815, 80.2755, "metro"),
     TransitHub("M_MAA_AL", "ALN-M", "Alandur Metro (Chennai)", 13.0041, 80.2015, "metro"),
@@ -132,14 +224,44 @@ METRO_HUBS: tuple[TransitHub, ...] = (
 )
 
 MMTS_HUBS: tuple[TransitHub, ...] = (
-    TransitHub("MM_ALWL", "ALWL-MMTS", "Alwal MMTS", 17.5008, 78.5092, "mmts"),
-    TransitHub("MM_BOL", "BOL-MMTS", "Bolarum MMTS", 17.5159, 78.5133, "mmts"),
-    TransitHub("MM_SEC", "SC-MMTS", "Secunderabad MMTS", 17.4344, 78.5018, "mmts"),
-    TransitHub("MM_BGP", "BGP-MMTS", "Begumpet MMTS", 17.4384, 78.4586, "mmts"),
-    TransitHub("MM_HTC", "HTC-MMTS", "Hi-Tech City MMTS", 17.4682, 78.3833, "mmts"),
-    TransitHub("MM_LPI", "LPI-MMTS", "Lingampally MMTS", 17.4841, 78.3168, "mmts"),
-    TransitHub("MM_NAM", "HYB-MMTS", "Nampally (HYB) MMTS", 17.3921, 78.4676, "mmts"),
-    TransitHub("MM_FM", "FM-MMTS", "Falaknuma MMTS", 17.3301, 78.4683, "mmts"),
+    # Phase I Core: Lingampalli - Secunderabad - Falaknuma & Hyderabad (Nampally)
+    TransitHub("MM_LPI", "LPI", "Lingampally MMTS", 17.4841, 78.3168, "mmts", line="phase1"),
+    TransitHub("MM_CDNR", "CDNR", "Chandanagar MMTS", 17.4936, 78.3292, "mmts", line="phase1"),
+    TransitHub("MM_HFZ", "HFZ", "Hafeezpet MMTS", 17.4823, 78.3533, "mmts", line="phase1"),
+    TransitHub("MM_HTC", "HTCY", "Hi-Tech City MMTS", 17.4682, 78.3833, "mmts", line="phase1"),
+    TransitHub("MM_BRBD", "BRBD", "Borabanda MMTS", 17.4567, 78.4048, "mmts", line="phase1"),
+    TransitHub("MM_BTNR", "BTNR", "Bharatnagar MMTS", 17.4616, 78.4265, "mmts", line="phase1"),
+    TransitHub("MM_FNB", "FNB", "Fatehnagar MMTS", 17.4559, 78.4426, "mmts", line="phase1"),
+    TransitHub(
+        "MM_NCHS", "NCHS", "Nature Cure Hospital MMTS", 17.4465, 78.4525, "mmts", line="phase1"
+    ),
+    TransitHub("MM_BGP", "BMT", "Begumpet MMTS", 17.4384, 78.4586, "mmts", line="phase1"),
+    TransitHub("MM_LKPL", "LKPL", "Lakdikapul MMTS", 17.4042, 78.4638, "mmts", line="phase1"),
+    TransitHub("MM_KQD", "KQD", "Khairatabad MMTS", 17.4126, 78.4596, "mmts", line="phase1"),
+    TransitHub("MM_NCHS_NR", "NLRD", "Necklace Road MMTS", 17.4241, 78.4648, "mmts", line="phase1"),
+    TransitHub("MM_SJVP", "SJVP", "Sanjeevaiah Park MMTS", 17.4301, 78.4774, "mmts", line="phase1"),
+    TransitHub("MM_JET", "JET", "James Street MMTS", 17.4328, 78.4879, "mmts", line="phase1"),
+    TransitHub(
+        "MM_NAM", "HYB", "Hyderabad (Nampally) MMTS", 17.3921, 78.4676, "mmts", line="phase1"
+    ),
+    TransitHub("MM_SEC", "SC", "Secunderabad MMTS", 17.4344, 78.5018, "mmts", line="phase1"),
+    TransitHub("MM_STPD", "STPD", "Sitaphalmandi MMTS", 17.4267, 78.5112, "mmts", line="phase1"),
+    TransitHub("MM_ATC", "ATC", "Arts College MMTS", 17.4178, 78.5131, "mmts", line="phase1"),
+    TransitHub("MM_JOO", "JOO", "Jamia Osmania MMTS", 17.4094, 78.5114, "mmts", line="phase1"),
+    TransitHub("MM_VAR", "VAR", "Vidyanagar MMTS", 17.4021, 78.5078, "mmts", line="phase1"),
+    TransitHub("MM_KCG", "KCG", "Kacheguda MMTS", 17.3887, 78.4945, "mmts", line="phase1"),
+    TransitHub("MM_MXT", "MXT", "Malakpet MMTS", 17.3771, 78.4932, "mmts", line="phase1"),
+    TransitHub("MM_DQR", "DQR", "Dabirpura MMTS", 17.3679, 78.4867, "mmts", line="phase1"),
+    TransitHub("MM_YKA", "YKA", "Yakutpura MMTS", 17.3587, 78.4841, "mmts", line="phase1"),
+    TransitHub("MM_HPG", "HPG", "Huppuguda MMTS", 17.3422, 78.4773, "mmts", line="phase1"),
+    TransitHub("MM_FM", "FM", "Falaknuma MMTS", 17.3301, 78.4683, "mmts", line="phase1"),
+    # Phase II Extensions: Medchal, Bolarum, Moula Ali, Ghatkesar, Umdanagar
+    TransitHub("MM_ALWL", "ALW", "Alwal MMTS", 17.5008, 78.5092, "mmts", line="phase2"),
+    TransitHub("MM_BOL", "BMO", "Bolarum MMTS", 17.5159, 78.5133, "mmts", line="phase2"),
+    TransitHub("MM_MED", "MED", "Medchal MMTS", 17.6295, 78.4814, "mmts", line="phase2"),
+    TransitHub("MM_MLY", "MLY", "Moula Ali MMTS", 17.4567, 78.5621, "mmts", line="phase2"),
+    TransitHub("MM_GT", "GT", "Ghatkesar MMTS", 17.4526, 78.6819, "mmts", line="phase2"),
+    TransitHub("MM_UMD", "UMD", "Umdanagar MMTS", 17.2468, 78.4041, "mmts", line="phase2"),
 )
 
 RAIL_HUBS: tuple[TransitHub, ...] = (
@@ -336,11 +458,7 @@ def top_hubs(
     limit: int = 3,
 ) -> list[tuple[TransitHub, float]]:
     """Return nearest hubs within max_km sorted ascending by distance."""
-    ranked = [
-        (hub, d)
-        for hub in hubs
-        if (d := dist_km(lat, lon, hub.lat, hub.lon)) <= max_km
-    ]
+    ranked = [(hub, d) for hub in hubs if (d := dist_km(lat, lon, hub.lat, hub.lon)) <= max_km]
     ranked.sort(key=lambda item: item[1])
     return ranked[:limit]
 

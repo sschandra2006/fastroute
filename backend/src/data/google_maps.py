@@ -53,6 +53,8 @@ class LiveTransitStep:
     distance_km: float
     duration_min: float
     points: list[tuple[float, float]]
+    departure_iso: str = ""
+    arrival_iso: str = ""
 
 
 @dataclass(frozen=True)
@@ -177,9 +179,7 @@ async def fetch_google_routes(
         for idx, route in enumerate(raw_routes):
             dist_km = round(float(route.get("distanceMeters", 0)) / 1000.0, 2)
             live_min = round(_parse_google_duration_sec(route.get("duration")) / 60.0, 1)
-            static_min = round(
-                _parse_google_duration_sec(route.get("staticDuration")) / 60.0, 1
-            )
+            static_min = round(_parse_google_duration_sec(route.get("staticDuration")) / 60.0, 1)
             if static_min <= 0:
                 static_min = live_min
             encoded = route.get("polyline", {}).get("encodedPolyline", "")
@@ -200,6 +200,8 @@ async def fetch_google_routes(
                         sd = td.get("stopDetails") or {}
                         dep_st = str((sd.get("departureStop") or {}).get("name") or "Stop")
                         arr_st = str((sd.get("arrivalStop") or {}).get("name") or "Stop")
+                        dep_iso = str(sd.get("departureTime") or "")
+                        arr_iso = str(sd.get("arrivalTime") or "")
                         veh = str((tl.get("vehicle") or {}).get("type") or "BUS").lower()
                         line = str(
                             tl.get("nameShort") or tl.get("name") or td.get("headsign") or veh
@@ -215,13 +217,14 @@ async def fetch_google_routes(
                                     distance_km=max(0.2, s_dist),
                                     duration_min=max(2.0, s_dur),
                                     points=s_pts or pts,
+                                    departure_iso=dep_iso,
+                                    arrival_iso=arr_iso,
                                 )
                             )
             advisory = route.get("travelAdvisory") or {}
             fare_raw = advisory.get("transitFare") or {}
             fare_inr = (
-                float(fare_raw.get("units") or 0.0)
-                + (float(fare_raw.get("nanos") or 0.0) / 1e9)
+                float(fare_raw.get("units") or 0.0) + (float(fare_raw.get("nanos") or 0.0) / 1e9)
                 if fare_raw.get("currencyCode") == "INR"
                 else 0.0
             )
@@ -355,9 +358,7 @@ async def search_places(
 
     async with httpx.AsyncClient(timeout=max(6.5, settings.http_timeout_seconds)) as client:
         order = (
-            ("aws", "google")
-            if settings.routing_provider_priority == "aws"
-            else ("google", "aws")
+            ("aws", "google") if settings.routing_provider_priority == "aws" else ("google", "aws")
         )
         for p_name in order:
             if remote_results:

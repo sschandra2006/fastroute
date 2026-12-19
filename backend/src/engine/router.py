@@ -212,10 +212,15 @@ def _build_hops_and_costs(
     cum_low = 0
     cum_high = 0
 
-    trunk_sunk_applies = trunk_ticket_paid > 0 and path[0] in {"GDK", "SHMP"} and path[-1] not in {
-        "GDK",
-        "SHMP",
-    }
+    trunk_sunk_applies = (
+        trunk_ticket_paid > 0
+        and path[0] in {"GDK", "SHMP"}
+        and path[-1]
+        not in {
+            "GDK",
+            "SHMP",
+        }
+    )
 
     for idx, (seg, edge) in enumerate(zip(legs, edges, strict=True)):
         covered_by_sunk = trunk_sunk_applies and edge.service_type == "trunk"
@@ -233,8 +238,10 @@ def _build_hops_and_costs(
             dur = ridecheap_quote.estimated_duration_min
             arrive = depart + dur
             dur_rng = _hop_duration_range(dur, seg.traffic_delay_min)
-            cum_low += int(wait) + dur_rng[0]
-            cum_high += int(wait + 3) + dur_rng[1]
+            board_low = cum_low + int(wait)
+            board_high = cum_high + int(wait) + 3
+            cum_low = board_low + dur_rng[0]
+            cum_high = board_high + dur_rng[1]
             hops.append(
                 RouteHop(
                     step_number=idx + 1,
@@ -255,6 +262,11 @@ def _build_hops_and_costs(
                     depart_offset_min=round(depart, 1),
                     arrive_offset_min=round(arrive, 1),
                     depart_time=_fmt_clock(base_dt, depart),
+                    depart_window=(
+                        f"{_fmt_clock(base_dt, board_low)} – {_fmt_clock(base_dt, board_high)}"
+                        if board_high > board_low
+                        else _fmt_clock(base_dt, board_low)
+                    ),
                     arrive_time=_fmt_clock(base_dt, arrive),
                     arrive_window=(
                         f"{_fmt_clock(base_dt, cum_low)} – {_fmt_clock(base_dt, cum_high)}"
@@ -296,8 +308,10 @@ def _build_hops_and_costs(
         dur = round(seg.effective_duration_min * bus_mult * highway_bus_pace, 1)
         arrive = depart + dur
         dur_rng = _hop_duration_range(dur, seg.traffic_delay_min)
-        cum_low += int(wait) + dur_rng[0]
-        cum_high += int(wait + (5 if wait > 0 else 0)) + dur_rng[1]
+        board_low = cum_low + int(wait)
+        board_high = cum_high + int(wait) + (5 if wait > 0 else 0)
+        cum_low = board_low + dur_rng[0]
+        cum_high = board_high + dur_rng[1]
         waived = mahalakshmi_eligible and edge.service_type in {"ordinary", "metro_express"}
         hop_fare = 0.0 if (covered_by_sunk or waived) else edge.fare_inr
 
@@ -321,6 +335,11 @@ def _build_hops_and_costs(
                 depart_offset_min=round(depart, 1),
                 arrive_offset_min=round(arrive, 1),
                 depart_time=_fmt_clock(base_dt, depart),
+                depart_window=(
+                    f"{_fmt_clock(base_dt, board_low)} – {_fmt_clock(base_dt, board_high)}"
+                    if board_high > board_low
+                    else _fmt_clock(base_dt, board_low)
+                ),
                 arrive_time=_fmt_clock(base_dt, arrive),
                 arrive_window=f"{_fmt_clock(base_dt, cum_low)} – {_fmt_clock(base_dt, cum_high)}",
                 fare_inr=hop_fare,
@@ -711,14 +730,12 @@ def optimize_custom_places(
             )
         options.append(bike_opt)
 
-    is_bus_terminal_pair = (
-        origin_node.id in graph.stops or origin_node.id.startswith("B_")
-    ) and (dest_node.id in graph.stops or dest_node.id.startswith("B_"))
+    is_bus_terminal_pair = (origin_node.id in graph.stops or origin_node.id.startswith("B_")) and (
+        dest_node.id in graph.stops or dest_node.id.startswith("B_")
+    )
 
     toll_note = (
-        f" Incl. ₹{int(round(primary.toll_inr))} highway tolls."
-        if primary.toll_inr > 0
-        else ""
+        f" Incl. ₹{int(round(primary.toll_inr))} highway tolls." if primary.toll_inr > 0 else ""
     )
 
     if primary.distance_km <= 80.0 or is_bus_terminal_pair:
@@ -1066,8 +1083,7 @@ def optimize_custom_places(
             "Road times use Amazon Location Service (geo-routes); Rail/Air use open timetables."
             if primary.source == "aws_location_routes"
             else (
-                "Road times use live OSRM; Rail/Air/Ship/Metro use open timetables "
-                "& tariff bands."
+                "Road times use live OSRM; Rail/Air/Ship/Metro use open timetables & tariff bands."
             )
         )
     )
@@ -1161,9 +1177,7 @@ def optimize_corridor(
         if rc_leg_info is not None:
             rc_from, rc_to, rc_seg, _ = rc_leg_info
             drop_stop = rc_from
-            drop_offset = next(
-                (h.depart_offset_min for h in hops if h.from_id == rc_from.id), 0.0
-            )
+            drop_offset = next((h.depart_offset_min for h in hops if h.from_id == rc_from.id), 0.0)
             drop_quotes = estimate_ridecheap_quotes(
                 pickup=rc_from,
                 destination=rc_to,

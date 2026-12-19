@@ -132,9 +132,7 @@ def _env_settings() -> tuple[dict[str, str | None], Settings]:
             "searchapi_key": (vals.get("SEARCHAPI_KEY") or "").strip(),
             "aviationstack_key": (vals.get("AVIATIONSTACK_KEY") or "").strip(),
             "aws_use_location": (vals.get("AWS_USE_LOCATION") or "").lower() == "true",
-            "routing_provider_priority": (
-                vals.get("ROUTING_PROVIDER_PRIORITY") or "auto"
-            ).lower(),
+            "routing_provider_priority": (vals.get("ROUTING_PROVIDER_PRIORITY") or "auto").lower(),
             "s3_bucket": (vals.get("FASTROUTE_S3_BUCKET") or "").strip(),
             "ddb_table": (vals.get("FASTROUTE_DDB_TABLE") or "").strip(),
             "sns_topic_arn": (vals.get("FASTROUTE_SNS_TOPIC_ARN") or "").strip(),
@@ -585,14 +583,17 @@ def test_ship_ports_and_static_fallbacks_and_helpers() -> None:
     cost0 = build_cost_breakdown(430.0, [("X", 30.0, "ordinary")], False)
     assert attach_cost_per_minute(cost0, 480.0, 0.0).cost_per_minute_saved is None
     assert compute_meat_min(40.0, 0.9, 1, "ridecheap_switch") == 46.0
-    assert add_multimodal_options(
-        OptimizeRequest(),
-        StopNode(id="A", name="A", lat=17.44, lon=78.49, role="origin"),
-        StopNode(id="B", name="B", lat=17.445, lon=78.495, role="destination"),
-        0.8,
-        _base_weather(),
-        datetime.now(_IST),
-    )[0] == []
+    assert (
+        add_multimodal_options(
+            OptimizeRequest(),
+            StopNode(id="A", name="A", lat=17.44, lon=78.49, role="origin"),
+            StopNode(id="B", name="B", lat=17.445, lon=78.495, role="destination"),
+            0.8,
+            _base_weather(),
+            datetime.now(_IST),
+        )[0]
+        == []
+    )
 
 
 def test_flight_parsers_reject_invalid_offers_and_sort_cheapest_first() -> None:
@@ -853,9 +854,7 @@ def test_departure_time_aware_rail_metro_flight_and_aws_helpers() -> None:
     assert minutes_until_departure("08:10", arr_morning, min_buffer_min=20.0) == 1450.0
 
     day_wait, day_closed = _urban_rail_wait_min(datetime(2026, 12, 21, 14, 0, tzinfo=_IST), 6.0)
-    night_wait, night_closed = _urban_rail_wait_min(
-        datetime(2026, 12, 21, 1, 30, tzinfo=_IST), 6.0
-    )
+    night_wait, night_closed = _urban_rail_wait_min(datetime(2026, 12, 21, 1, 30, tzinfo=_IST), 6.0)
     assert not day_closed and day_wait == 6.0
     assert night_closed and night_wait == 240.0
 
@@ -972,3 +971,121 @@ def test_no_fabricated_flight_when_live_api_returns_empty() -> None:
         live_flights={("HYD", "DEL"): []},
     )
     assert all(o.primary_mode != "airplane" for o in opts)
+
+
+def test_rail_schedule_filters_non_halting_duronto_and_corrupt_pass() -> None:
+    from data.live_hubs import ensure_open_datasets_loaded, find_real_trains_between
+
+    asyncio.run(ensure_open_datasets_loaded(timeout_s=15.0))
+    # RDM -> SC must not match non-stop #12214 DEE-YPR Duronto or #12430 Rajdhani
+    rdm_trains = find_real_trains_between(18.7556, 79.4426, 17.4344, 78.5018, "RDM", "SC", limit=10)
+    nums_rdm = {t.number for t in rdm_trains}
+    assert "12214" not in nums_rdm
+    if rdm_trains:
+        assert all(12.0 <= t.distance_km / (t.duration_min / 60.0) <= 155.0 for t in rdm_trains)
+
+    # SC -> BZA must include passing expresses alongside #12714 and exclude speed-corrupt trains
+    bza_trains = find_real_trains_between(17.4344, 78.5018, 16.5186, 80.6199, "SC", "BZA", limit=10)
+    assert len(bza_trains) >= 2
+    assert all(t.number != "57325" for t in bza_trains)
+    assert all(12.0 <= t.distance_km / (t.duration_min / 60.0) <= 155.0 for t in bza_trains)
+
+
+def test_real_mmts_schedule_matches_sc_to_htcy() -> None:
+    from data.live_hubs import ensure_open_datasets_loaded, find_real_mmts_between
+
+    asyncio.run(ensure_open_datasets_loaded(timeout_s=15.0))
+    mmts = find_real_mmts_between(
+        "SC", "HTCY", depart_dt=datetime(2026, 12, 19, 8, 15, tzinfo=_IST)
+    )
+    if not mmts:
+        pytest.skip("DataMeet schedule index not loaded.")
+    assert mmts[0].number.startswith("47")
+    assert 15.0 <= mmts[0].duration_min <= 45.0
+    assert mmts[0].halt_verified is True
+
+
+def test_hub_metro_combo_avoids_northbound_mgbs_detour_and_walk_charge() -> None:
+    from engine.multimodal import build_city_hub_transfer_routes
+
+    origin = StopNode(id="SC_O", name="Secunderabad", lat=17.4399, lon=78.5015, role="origin")
+    dest = StopNode(id="VJA_D", name="Vijayawada", lat=16.5062, lon=80.6480, role="destination")
+    opts, _ = build_city_hub_transfer_routes(
+        OptimizeRequest(),
+        origin,
+        dest,
+        dist_km(origin.lat, origin.lon, dest.lat, dest.lon),
+        {},
+        _base_weather(),
+        datetime(2026, 12, 19, 19, 51, tzinfo=_IST),
+        bus_hubs=BUS_HUBS,
+        metro_hubs=METRO_HUBS,
+    )
+    combo = next((o for o in opts if o.id.startswith("hub_metro_")), None)
+    if combo is not None:
+        walk_hops = [h for h in combo.hops if h.distance_km < 1.2]
+        assert all(h.mode == "walk" and h.fare_inr == 0.0 for h in walk_hops)
+
+
+def test_mci_to_bdcr_renumbered_to_17034_and_no_12h_wait_clamp() -> None:
+    from data.live_hubs import ensure_open_datasets_loaded, find_real_trains_between
+    from engine.multimodal import _rail_wait_min, fmt_clock
+
+    asyncio.run(ensure_open_datasets_loaded(timeout_s=15.0))
+    trains = find_real_trains_between(18.8756, 79.4591, 17.5543, 80.6197, "MCI", "BDCR", limit=5)
+    assert trains
+    assert trains[0].number == "17034"
+    assert trains[0].departure == "13:40"
+    assert trains[0].arrival == "20:20"
+    assert trains[0].duration_min == 400.0
+    assert trains[0].train_type == "Exp"
+
+    # Arriving at MCI at 22:50 -> waiting until 13:40 next day is 890 min (NOT clamped to 720m)
+    arr_dt = datetime(2026, 12, 19, 22, 50, tzinfo=_IST)
+    wait = _rail_wait_min("13:40", arr_dt)
+    assert wait == 890.0
+    assert "(+1d)" in fmt_clock(datetime(2026, 12, 19, 22, 19, tzinfo=_IST), 31 + 890 + 400)
+
+
+def test_depart_window_populated_across_modes_and_anchored_for_train_17034() -> None:
+    from data.live_hubs import ensure_open_datasets_loaded, get_rail_hubs
+
+    asyncio.run(ensure_open_datasets_loaded(timeout_s=15.0))
+    r_hubs = get_rail_hubs(major_only=True)
+    origin = StopNode(id="GDK_O", name="Godavarikhani", lat=18.7485, lon=79.5125, role="origin")
+    dest = StopNode(id="MUGR_D", name="Manuguru", lat=17.9253, lon=80.7990, role="destination")
+    opts, _ = add_multimodal_options(
+        OptimizeRequest(),
+        origin,
+        dest,
+        dist_km(origin.lat, origin.lon, dest.lat, dest.lon),
+        _base_weather(),
+        datetime(2026, 12, 19, 22, 19, tzinfo=_IST),
+        rail_hubs=r_hubs,
+        metro_hubs=METRO_HUBS,
+    )
+    train_opt = next((o for o in opts if "17034" in o.name), None)
+    assert train_opt is not None
+    assert all(h.depart_window and h.arrive_window for h in train_opt.hops)
+    rail_hop = next(h for h in train_opt.hops if h.mode == "train")
+    assert rail_hop.depart_window == "01:39 PM – 01:40 PM (+1d)"
+    assert "(+1d)" in rail_hop.arrive_window
+
+    # Static GTFS corridor hops (bus & ridecheap) also expose depart_window
+    graph = load_corridor_graph()
+    cfg = _make_settings()
+    segs = [
+        SegmentState(
+            from_id=e.from_id,
+            to_id=e.to_id,
+            distance_km=e.distance_km,
+            base_duration_min=e.base_duration_min,
+            traffic_delay_min=0.0,
+            effective_duration_min=e.base_duration_min,
+            source="baseline_fallback",
+        )
+        for e in graph.edges.values()
+    ]
+    res = optimize_corridor(OptimizeRequest(), graph, segs, _base_weather(), cfg)
+    for rt in res.routes:
+        assert all(h.depart_window and h.arrive_window for h in rt.hops)
