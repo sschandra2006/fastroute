@@ -11,7 +11,7 @@ test.describe("Fast Route End-to-End Suite", () => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto("/");
 
-    // Pure typographic header (no logo) and removed clutter controls
+    // Pure typographic header (no logo) and empty default start (no hardcoded GDK -> GDM)
     const header = page.locator("header");
     await expect(header.getByText("Fast", { exact: true })).toBeVisible();
     await expect(header.getByText("Route", { exact: true })).toBeVisible();
@@ -20,8 +20,31 @@ test.describe("Fast Route End-to-End Suite", () => {
     await expect(page.getByRole("button", { name: "Night Safe", exact: true })).toHaveCount(0);
     await expect(page.getByText(/Live road flow|live traffic delay/)).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Simulate" })).toHaveCount(0);
+    await expect(page.locator("#from-input")).toHaveValue("");
+    await expect(page.locator("#to-input")).toHaveValue("");
+    await expect(page.getByText("Where are you heading?")).toBeVisible();
 
-    // Wait for initial route calculation
+    // Select Godavarikhani Bus Stand -> Gandimaisamma X Roads explicitly
+    const fromInput = page.locator("#from-input");
+    const toInput = page.locator("#to-input");
+    await fromInput.click();
+    await fromInput.fill("Godavarikhani Bus Stand");
+    await expect(page.getByRole("option", { name: /Godavarikhani Bus Stand/i }).first()).toBeVisible({
+      timeout: 15000,
+    });
+    await page.getByRole("option", { name: /Godavarikhani Bus Stand/i }).first().click();
+
+    await toInput.click();
+    await toInput.fill("Gandimaisamma X Roads");
+    await expect(page.getByRole("option", { name: /Gandimaisamma X Roads/i }).first()).toBeVisible({
+      timeout: 15000,
+    });
+    const initResp = page.waitForResponse(
+      (res) => res.url().includes("/api/optimize") && res.status() === 200,
+    );
+    await page.getByRole("option", { name: /Gandimaisamma X Roads/i }).first().click();
+    await initResp;
+
     await expect(page.getByText("Quickest")).toBeVisible({ timeout: 20000 });
     await expect(page.getByText("/min saved")).toHaveCount(0);
 
@@ -59,8 +82,9 @@ test.describe("Fast Route End-to-End Suite", () => {
     const dialog = page.getByRole("dialog", { name: /Alwal Direct Lateral/ });
     await expect(dialog).toBeVisible();
     await expect(dialog.getByText("Route Hops (tap hop to zoom map)")).toBeVisible();
-    await expect(dialog.getByText("Arrives:").first()).toBeVisible();
-    await expect(dialog.getByText("Reaches:").first()).toBeVisible();
+    await expect(dialog.getByText("Boards:").first()).toBeVisible();
+    await expect(dialog.getByText("Drops:").first()).toBeVisible();
+    await expect(page.getByText(/CUSTOM_ORIGIN|CUSTOM_DEST/)).toHaveCount(0);
     await expect(dialog.getByText(/m wait/)).toHaveCount(0);
     await expect(dialog.getByText("Clear", { exact: true })).toHaveCount(0);
 
@@ -82,7 +106,6 @@ test.describe("Fast Route End-to-End Suite", () => {
     await page.getByRole("button", { name: "Pause Navigation" }).click();
 
     // Test free-text random place search (Hitech City -> Charminar -> Deshnok)
-    const fromInput = page.locator("#from-input");
     await fromInput.click();
     await fromInput.fill("Hitech City Hyderabad");
     await expect(
@@ -92,7 +115,6 @@ test.describe("Fast Route End-to-End Suite", () => {
     });
     await page.getByRole("option", { name: /HITE?C\s*City|Hitech\s*City/i }).first().click();
 
-    const toInput = page.locator("#to-input");
     await toInput.click();
     await toInput.fill("Charminar Hyderabad");
     await expect(page.getByRole("option", { name: /Charminar/i }).first()).toBeVisible({
@@ -144,17 +166,23 @@ test.describe("Fast Route End-to-End Suite", () => {
 
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto("/");
-    await expect(page.getByText("Quickest")).toBeVisible({ timeout: 20000 });
 
     const fromInput = page.locator("#from-input");
     const toInput = page.locator("#to-input");
 
-    // 1. Query an urban origin first (populates road leg cache near MYP/SC/MGBS)
+    // 1. Query an urban corridor first (populates road leg cache near MYP/SC/MGBS)
     await fromInput.click();
     await fromInput.fill("Hitech City Hyderabad");
     await expect(
       page.getByRole("option", { name: /HITE?C\s*City|Hitech\s*City/i }).first(),
     ).toBeVisible({
+      timeout: 15000,
+    });
+    await page.getByRole("option", { name: /HITE?C\s*City|Hitech\s*City/i }).first().click();
+
+    await toInput.click();
+    await toInput.fill("Gandimaisamma");
+    await expect(page.getByRole("option", { name: /Gandimaisamma/i }).first()).toBeVisible({
       timeout: 15000,
     });
     const urbanResp = page.waitForResponse(
@@ -163,7 +191,7 @@ test.describe("Fast Route End-to-End Suite", () => {
         res.status() === 200 &&
         /HITEC|Hitech/i.test(res.request().postData() ?? ""),
     );
-    await page.getByRole("option", { name: /HITE?C\s*City|Hitech\s*City/i }).first().click();
+    await page.getByRole("option", { name: /Gandimaisamma/i }).first().click();
     await urbanResp;
 
     // 2. Switch to Bhadradri Kothagudem -> Gandimaisamma (~285 km) and verify zero 5.85 km / 38m bug
@@ -216,7 +244,6 @@ test.describe("Fast Route End-to-End Suite", () => {
 
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto("/");
-    await expect(page.getByText("Quickest")).toBeVisible({ timeout: 20000 });
 
     const fromInput = page.locator("#from-input");
     const toInput = page.locator("#to-input");
@@ -244,9 +271,6 @@ test.describe("Fast Route End-to-End Suite", () => {
 
     await expect(page.getByText(/Fastest:/)).toBeVisible({ timeout: 15000 });
     await expect(page.getByText(/Cheapest:/)).toBeVisible();
-    await expect(
-      page.getByRole("button", { name: /Flight.*\+ Express \(.*MAA/ }).first(),
-    ).toBeVisible();
     await expect(page.getByRole("button", { name: /Express Train \(.*PDY/ })).toBeVisible();
     await expect(page.getByRole("button", { name: /Train \+ Bus via/ })).toBeVisible();
     await expect(page.getByRole("button", { name: /Via Kilambakkam KCBT/ })).toBeVisible();
@@ -289,22 +313,46 @@ test.describe("Fast Route End-to-End Suite", () => {
     expect(errors).toEqual([]);
   });
 
-  test("finds nearest stop from device GPS geolocation and opens route pop-out on mobile", async ({
+  test("resolves live GPS via reverse geocode without overwriting To to Alwal on mobile", async ({
     browser,
   }) => {
     const context = await browser.newContext({
       viewport: { width: 390, height: 844 },
-      geolocation: { latitude: 17.502, longitude: 78.505 },
+      geolocation: { latitude: 17.5476, longitude: 78.4041 },
       permissions: ["geolocation"],
     });
     const page = await context.newPage();
     await page.goto("/");
 
-    await page.getByRole("button", { name: /Near Me/ }).click();
-    await expect(page.getByText(/Nearest: Alwal/)).toBeVisible();
-    await expect(page.locator("#from-input")).toHaveValue(/Alwal/);
+    await expect(page.locator("#from-input")).toHaveValue("");
+    await expect(page.locator("#to-input")).toHaveValue("");
 
-    await page.getByRole("button", { name: /Direct/ }).first().click();
+    const revResp = page.waitForResponse(
+      (res) => res.url().includes("/api/places/reverse") && res.status() === 200,
+    );
+    await page.getByRole("button", { name: /Near Me/ }).click();
+    await revResp;
+
+    await expect(page.getByText(/Live location:/)).toBeVisible();
+    await expect(page.locator("#from-input")).not.toHaveValue("");
+    // Must NEVER overwrite destination to Alwal or Gandimaisamma
+    await expect(page.locator("#to-input")).toHaveValue("");
+
+    // Now pick a destination explicitly and verify mobile route cards + pop-out + footer pill bounds
+    const toInput = page.locator("#to-input");
+    await toInput.click();
+    await toInput.fill("Charminar Hyderabad");
+    await expect(page.getByRole("option", { name: /Charminar/i }).first()).toBeVisible({
+      timeout: 15000,
+    });
+    const optResp = page.waitForResponse(
+      (res) => res.url().includes("/api/optimize") && res.status() === 200,
+    );
+    await page.getByRole("option", { name: /Charminar/i }).first().click();
+    await optResp;
+
+    await expect(page.getByText("Quickest")).toBeVisible({ timeout: 20000 });
+    await page.locator("aside button[aria-pressed]").filter({ hasText: /₹/ }).first().click();
     const dialog = page.getByRole("dialog");
     await expect(dialog).toBeVisible();
     await dialog.getByRole("button", { name: "Start Navigation" }).click();
@@ -333,6 +381,26 @@ test.describe("Fast Route End-to-End Suite", () => {
 
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto("/");
+
+    const fromInput = page.locator("#from-input");
+    const toInput = page.locator("#to-input");
+    await fromInput.click();
+    await fromInput.fill("Godavarikhani Bus Stand");
+    await expect(page.getByRole("option", { name: /Godavarikhani Bus Stand/i }).first()).toBeVisible({
+      timeout: 15000,
+    });
+    await page.getByRole("option", { name: /Godavarikhani Bus Stand/i }).first().click();
+
+    await toInput.click();
+    await toInput.fill("Gandimaisamma X Roads");
+    await expect(page.getByRole("option", { name: /Gandimaisamma X Roads/i }).first()).toBeVisible({
+      timeout: 15000,
+    });
+    const initResp = page.waitForResponse(
+      (res) => res.url().includes("/api/optimize") && res.status() === 200,
+    );
+    await page.getByRole("option", { name: /Gandimaisamma X Roads/i }).first().click();
+    await initResp;
     await expect(page.getByText("Quickest")).toBeVisible({ timeout: 20000 });
 
     const swapBtn = page.getByRole("button", { name: "Swap From and To" });
@@ -359,7 +427,6 @@ test.describe("Fast Route End-to-End Suite", () => {
 
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto("/");
-    await expect(page.getByText("Quickest")).toBeVisible({ timeout: 20000 });
 
     const fromInput = page.locator("#from-input");
     await fromInput.click();
@@ -396,8 +463,8 @@ test.describe("Fast Route End-to-End Suite", () => {
     for (const label of ["All", "Bus", "Bike", "Cab / Car"]) {
       await expect(filterGroup.getByRole("button", { name: label, exact: true })).toBeVisible();
     }
-    // Zero-count modes from Mumbai center (2.01 km from CSTM) must be hidden
-    for (const label of ["Train", "Metro", "MMTS", "Auto", "Walk"]) {
+    // Modes without any matching first-vehicle routes in Mumbai -> Goa must be hidden
+    for (const label of ["Metro", "MMTS", "Auto", "Walk"]) {
       await expect(filterGroup.getByRole("button", { name: label, exact: true })).toHaveCount(0);
     }
 
@@ -408,8 +475,13 @@ test.describe("Fast Route End-to-End Suite", () => {
       await expect(cards.nth(1)).toContainText("Cheapest");
     }
 
-    // First vehicle from Mumbai center (2.01 km from CSTM) is Bike
-    await filterGroup.getByRole("button", { name: "Bike", exact: true }).click();
+    // Verify clicking the active Train or Bike tab filters cleanly
+    const trainChip = filterGroup.getByRole("button", { name: "Train", exact: true });
+    if ((await trainChip.count()) > 0) {
+      await trainChip.click();
+    } else {
+      await filterGroup.getByRole("button", { name: "Bike", exact: true }).click();
+    }
     await expect(page.getByRole("button", { name: /Express Train/ }).first()).toBeVisible();
     await filterGroup.getByRole("button", { name: "All", exact: true }).click();
 

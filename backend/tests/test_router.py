@@ -47,7 +47,13 @@ def test_hysteresis_suppresses_small_gain_in_clear_traffic() -> None:
     settings = get_settings()
     segs = _segments_with_sec_delay(0.0)
 
-    res = optimize_corridor(OptimizeRequest(), graph, segs, _clear_weather(), settings)
+    res = optimize_corridor(
+        OptimizeRequest(origin_id="GDK", destination_id="GDM"),
+        graph,
+        segs,
+        _clear_weather(),
+        settings,
+    )
     assert res.switch_decision.should_switch is False
 
 
@@ -57,7 +63,13 @@ def test_disruption_triggers_alwal_switch() -> None:
     segs = _segments_with_sec_delay(45.0)
     dense_fog = _clear_weather().model_copy(update={"visibility_m": 200.0, "fog_risk": "dense_fog"})
 
-    res = optimize_corridor(OptimizeRequest(), graph, segs, dense_fog, settings)
+    res = optimize_corridor(
+        OptimizeRequest(origin_id="GDK", destination_id="GDM"),
+        graph,
+        segs,
+        dense_fog,
+        settings,
+    )
     assert res.switch_decision.should_switch is True
     assert res.switch_decision.recommended_stop_id == "ALWL"
     assert res.switch_decision.net_minutes_saved >= 35.0

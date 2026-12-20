@@ -1,6 +1,7 @@
 import { LocateFixed, MapPin, Navigation, Pause, Play, RotateCcw } from "lucide-react";
 import maplibregl from "maplibre-gl";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useI18n, type LangCode } from "../lib/i18n";
 import {
   VEHICLE_LABELS,
   buildTrailCoordinates,
@@ -50,6 +51,7 @@ interface MapCanvasProps {
   selectedRouteId: string;
   focusedHopStep: number | null;
   navigating: boolean;
+  userLocation?: { lat: number; lon: number } | null;
   pinMode?: "from" | "to" | null;
   onSetPinMode?: (mode: "from" | "to" | null) => void;
   onMapPickPin?: (lat: number, lon: number) => void;
@@ -163,18 +165,49 @@ function createUserGpsDotElement() {
   return el;
 }
 
+const DEFAULT_VECTOR_STYLE = "https://tiles.openfreemap.org/styles/bright";
+
+function applyMapLanguage(map: maplibregl.Map, _lang: LangCode) {
+  // OpenFreeMap glyph fonts cover Latin script reliably; keep map labels strictly in English/Latin
+  // to avoid blank/missing Indic glyphs while UI chrome translates across all 8 languages.
+  const layers = map.getStyle()?.layers ?? [];
+  const expr = [
+    "coalesce",
+    ["get", "name:en"],
+    ["get", "name_en"],
+    ["get", "name:latin"],
+    ["get", "name"],
+  ];
+  for (const layer of layers) {
+    if (layer.type !== "symbol") continue;
+    const layout = (layer as { layout?: Record<string, unknown> }).layout;
+    const tf = layout?.["text-field"];
+    if (!tf) continue;
+    const raw = JSON.stringify(tf);
+    if (!raw.includes("name")) continue;
+    if (raw.includes('"ref"') || raw.includes("housenumber")) continue;
+    try {
+      map.setLayoutProperty(layer.id, "text-field", expr);
+    } catch {
+      // Ignore layers that reject expression override
+    }
+  }
+}
+
 export function MapCanvas({
   stops,
   routes,
   selectedRouteId,
   focusedHopStep,
   navigating,
+  userLocation = null,
   pinMode = null,
   onSetPinMode,
   onMapPickPin,
   onToggleNavigate,
   onSelectHop,
 }: MapCanvasProps) {
+  const { lang, t } = useI18n();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const markersRef = useRef<maplibregl.Marker[]>([]);
@@ -207,19 +240,23 @@ export function MapCanvas({
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
-    if (!liveGps) {
+    const displayGps = liveGps ?? userLocation;
+    if (!displayGps) {
       userGpsMarkerRef.current?.remove();
       userGpsMarkerRef.current = null;
       return;
     }
     if (!userGpsMarkerRef.current) {
       userGpsMarkerRef.current = new maplibregl.Marker({ element: createUserGpsDotElement() })
-        .setLngLat([liveGps.lon, liveGps.lat])
+        .setLngLat([displayGps.lon, displayGps.lat])
         .addTo(map);
     } else {
-      userGpsMarkerRef.current.setLngLat([liveGps.lon, liveGps.lat]);
+      userGpsMarkerRef.current.setLngLat([displayGps.lon, displayGps.lat]);
     }
-  }, [liveGps]);
+    if (!activeRoute && userLocation && !liveGps) {
+      map.flyTo({ center: [userLocation.lon, userLocation.lat], zoom: 13.5, duration: 600 });
+    }
+  }, [liveGps, userLocation, activeRoute]);
 
   useEffect(() => {
     navProgressRef.current = 0;
@@ -229,6 +266,20 @@ export function MapCanvas({
     setNavProgress(0);
     setActiveNavHopState(null);
   }, [selectedRouteId]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    if (map.isStyleLoaded()) {
+      applyMapLanguage(map, lang);
+    } else {
+      const handler = () => applyMapLanguage(map, lang);
+      map.once("load", handler);
+      return () => {
+        map.off("load", handler);
+      };
+    }
+  }, [lang]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -272,28 +323,38 @@ export function MapCanvas({
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
 
+    const customRaster = import.meta.env.VITE_MAP_TILE_URL?.trim();
+    const mapStyle: string | maplibregl.StyleSpecification = customRaster
+      ? {
+          version: 8,
+          sources: {
+            custom: {
+              type: "raster",
+              tiles: [customRaster],
+              tileSize: 256,
+              attribution: "© OpenStreetMap",
+            },
+          },
+          layers: [{ id: "custom-tiles", type: "raster", source: "custom" }],
+        }
+      : DEFAULT_VECTOR_STYLE;
+
     const map = new maplibregl.Map({
       container: containerRef.current,
-      style: {
-        version: 8,
-        sources: {
-          osm: {
-            type: "raster",
-            tiles: [
-              import.meta.env.VITE_MAP_TILE_URL?.trim() ||
-                "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
-            ],
-            tileSize: 256,
-            attribution: "© OpenStreetMap",
-          },
-        },
-        layers: [{ id: "osm-tiles", type: "raster", source: "osm" }],
-      },
-      center: [78.52, 17.65],
-      zoom: 10.2,
+      style: mapStyle,
+      center: [78.9629, 20.5937],
+      zoom: 4.5,
+      attributionControl: false,
     });
 
+    map.addControl(new maplibregl.AttributionControl({ compact: true }), "bottom-right");
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "bottom-right");
+    if (window.innerWidth < 640) {
+      map
+        .getContainer()
+        .querySelector(".maplibregl-ctrl-attrib")
+        ?.classList.remove("maplibregl-compact-show");
+    }
     // Make mouse wheel & trackpad zooming snappy and effortless (default 1/450 feels sluggish)
     map.scrollZoom.setWheelZoomRate(1 / 220);
     map.scrollZoom.setZoomRate(1 / 75);
@@ -311,10 +372,20 @@ export function MapCanvas({
         }
       }
     };
-    if (map.isStyleLoaded()) {
+    const onStyleReady = () => {
+      applyMapLanguage(map, lang);
       add3DLayer();
+      if (window.innerWidth < 640) {
+        map
+          .getContainer()
+          .querySelector(".maplibregl-ctrl-attrib")
+          ?.classList.remove("maplibregl-compact-show");
+      }
+    };
+    if (map.isStyleLoaded()) {
+      onStyleReady();
     } else {
-      map.once("load", add3DLayer);
+      map.once("load", onStyleReady);
     }
 
     const onUserDrag = () => {
@@ -347,7 +418,7 @@ export function MapCanvas({
       containerEl.removeEventListener("wheel", onUserWheel, { capture: true });
       containerEl.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("pointerup", onPointerUp);
-      map.off("load", add3DLayer);
+      map.off("load", onStyleReady);
       resizeObserver.disconnect();
       markersRef.current.forEach((m) => m.remove());
       markersRef.current = [];
@@ -399,34 +470,35 @@ export function MapCanvas({
         });
       }
 
-      const hopFeatures = activeRoute.hops.map((hop) => {
-        const pts =
+      const hopFeatures = activeRoute.hops.flatMap((hop) => {
+        const fromStop = stops.find((s) => s.id === hop.from_id);
+        const toStop = stops.find((s) => s.id === hop.to_id);
+        const pts: [number, number][] =
           hop.geometry.length >= 2
             ? hop.geometry
-            : ([
-                [
-                  stops.find((s) => s.id === hop.from_id)?.lat ?? 17.5,
-                  stops.find((s) => s.id === hop.from_id)?.lon ?? 78.5,
-                ],
-                [
-                  stops.find((s) => s.id === hop.to_id)?.lat ?? 17.54,
-                  stops.find((s) => s.id === hop.to_id)?.lon ?? 78.4,
-                ],
-              ] as [number, number][]);
+            : fromStop && toStop
+              ? [
+                  [fromStop.lat, fromStop.lon],
+                  [toStop.lat, toStop.lon],
+                ]
+              : [];
+        if (pts.length < 2) return [];
 
         const isDimmed = focusedHopStep !== null && focusedHopStep !== hop.step_number;
-        return {
-          type: "Feature" as const,
-          properties: {
-            color: hopLineColor(hop),
-            width: focusedHopStep === hop.step_number ? 7 : 5,
-            opacity: isDimmed ? 0.35 : 0.95,
+        return [
+          {
+            type: "Feature" as const,
+            properties: {
+              color: hopLineColor(hop),
+              width: focusedHopStep === hop.step_number ? 7 : 5,
+              opacity: isDimmed ? 0.35 : 0.95,
+            },
+            geometry: {
+              type: "LineString" as const,
+              coordinates: pts.map(([lat, lon]) => [lon, lat]),
+            },
           },
-          geometry: {
-            type: "LineString" as const,
-            coordinates: pts.map(([lat, lon]) => [lon, lat]),
-          },
-        };
+        ];
       });
 
       const activeData = { type: "FeatureCollection" as const, features: hopFeatures };
@@ -644,8 +716,8 @@ export function MapCanvas({
     if (!map || !compiledTrack || compiledTrack.totalDist <= 0 || !navigating) {
       vehicle3DRef.current?.setState({
         visible: false,
-        lat: 17.5,
-        lon: 78.5,
+        lat: 0,
+        lon: 0,
         bearingRad: 0,
         kind: "bus",
         hopProgress: 0,
@@ -821,12 +893,14 @@ export function MapCanvas({
         className="h-full w-full"
       />
 
-      {/* Minimal Floating Top-Left Hop / Live Nav Pill */}
-      {activeRoute && (
+      {/* Minimal Floating Top Bar (Pin From/To always available; Route summary & Navigate when active) */}
+      {(activeRoute || onSetPinMode) && (
         <div className="absolute top-2 left-2 right-2 z-10 flex flex-wrap items-center justify-between gap-1.5 pointer-events-none sm:top-3 sm:left-3 sm:right-3 sm:gap-2">
           <div className="pointer-events-auto flex max-w-full items-center gap-1.5 rounded-full border border-slate-200 bg-white/95 px-2.5 py-1 text-[10px] font-medium text-slate-800 shadow-sm sm:gap-2 sm:bg-white sm:px-3 sm:py-1.5 sm:text-xs">
             <Navigation className="h-3 w-3 shrink-0 text-green-600 sm:h-3.5 sm:w-3.5" />
-            {navigating && activeNavHop ? (
+            {pinMode ? (
+              <span className="text-green-700 font-semibold">{t.tapMapToDrop}</span>
+            ) : navigating && activeNavHop ? (
               <span className="truncate">
                 <span className="mr-1 inline-flex items-center rounded-full bg-green-100 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-green-800 transition-colors duration-300 sm:mr-1.5 sm:px-2 sm:text-[10px]">
                   {VEHICLE_LABELS[activeVehicleKind]}
@@ -843,17 +917,15 @@ export function MapCanvas({
                   : ""}
                 )
               </span>
-            ) : pinMode ? (
-              <span className="text-green-700 font-semibold">
-                Tap map to drop {pinMode === "from" ? "From" : "To"} pin
-              </span>
-            ) : (
+            ) : activeRoute ? (
               <span className="truncate">
                 {activeRoute.stops.map((_, i) => stopLetter(i)).join(" → ")}
                 {focusedHopStep
                   ? ` · Hop ${stopLetter(focusedHopStep - 1)}→${stopLetter(focusedHopStep)}`
                   : ""}
               </span>
+            ) : (
+              <span className="text-slate-600">{t.selectOrPin}</span>
             )}
           </div>
 
@@ -870,7 +942,7 @@ export function MapCanvas({
                       : "border-slate-200 bg-white/95 text-slate-700 hover:bg-slate-50 sm:bg-white"
                   }`}
                 >
-                  <MapPin className="h-2.5 w-2.5 sm:h-3 sm:w-3" /> Pin From
+                  <MapPin className="h-2.5 w-2.5 sm:h-3 sm:w-3" /> {t.pinFrom}
                 </button>
                 <button
                   type="button"
@@ -882,7 +954,7 @@ export function MapCanvas({
                       : "border-slate-200 bg-white/95 text-slate-700 hover:bg-slate-50 sm:bg-white"
                   }`}
                 >
-                  <MapPin className="h-2.5 w-2.5 sm:h-3 sm:w-3" /> Pin To
+                  <MapPin className="h-2.5 w-2.5 sm:h-3 sm:w-3" /> {t.pinTo}
                 </button>
               </>
             )}
@@ -892,7 +964,7 @@ export function MapCanvas({
                 onClick={() => onSelectHop(null)}
                 className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-slate-200 bg-white/95 px-2 py-1 text-[10px] font-medium text-slate-700 shadow-sm hover:bg-slate-50 sm:bg-white sm:px-3 sm:py-1.5 sm:text-xs"
               >
-                <RotateCcw className="h-2.5 w-2.5 sm:h-3 sm:w-3" /> Reset View
+                <RotateCcw className="h-2.5 w-2.5 sm:h-3 sm:w-3" /> {t.resetView}
               </button>
             )}
             {navigating && !followCamera && (
@@ -905,26 +977,28 @@ export function MapCanvas({
                 }}
                 className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-green-600 bg-white/95 px-2 py-1 text-[10px] font-semibold text-green-700 shadow-sm hover:bg-green-50 sm:bg-white sm:px-2.5 sm:py-1.5 sm:text-xs"
               >
-                <LocateFixed className="h-2.5 w-2.5 sm:h-3 sm:w-3" /> Re-center
+                <LocateFixed className="h-2.5 w-2.5 sm:h-3 sm:w-3" /> {t.reCenter}
               </button>
             )}
-            <button
-              type="button"
-              onClick={onToggleNavigate}
-              className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-1 text-[10px] font-semibold text-white shadow-sm transition sm:gap-1.5 sm:px-3.5 sm:py-1.5 sm:text-xs ${
-                navigating ? "bg-slate-900 hover:bg-slate-800" : "bg-green-600 hover:bg-green-700"
-              }`}
-            >
-              {navigating ? (
-                <>
-                  <Pause className="h-2.5 w-2.5 sm:h-3 sm:w-3" /> Pause
-                </>
-              ) : (
-                <>
-                  <Play className="h-2.5 w-2.5 sm:h-3 sm:w-3" /> Navigate
-                </>
-              )}
-            </button>
+            {activeRoute && (
+              <button
+                type="button"
+                onClick={onToggleNavigate}
+                className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-1 text-[10px] font-semibold text-white shadow-sm transition sm:gap-1.5 sm:px-3.5 sm:py-1.5 sm:text-xs ${
+                  navigating ? "bg-slate-900 hover:bg-slate-800" : "bg-green-600 hover:bg-green-700"
+                }`}
+              >
+                {navigating ? (
+                  <>
+                    <Pause className="h-2.5 w-2.5 sm:h-3 sm:w-3" /> {t.pause}
+                  </>
+                ) : (
+                  <>
+                    <Play className="h-2.5 w-2.5 sm:h-3 sm:w-3" /> {t.navigate}
+                  </>
+                )}
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -932,13 +1006,13 @@ export function MapCanvas({
       {/* Minimal Bottom-Left Traffic Key */}
       <div className="pointer-events-none absolute bottom-4 left-2 flex items-center gap-2 rounded-full border border-slate-200 bg-white/95 px-2 py-0.5 text-[10px] font-medium text-slate-600 shadow-sm sm:bottom-3 sm:left-3 sm:gap-3 sm:px-3 sm:py-1 sm:text-[11px]">
         <span className="flex items-center gap-1">
-          <span className="h-1.5 w-1.5 rounded-full bg-green-600 sm:h-2 sm:w-2" /> Clear
+          <span className="h-1.5 w-1.5 rounded-full bg-green-600 sm:h-2 sm:w-2" /> {t.clear}
         </span>
         <span className="flex items-center gap-1">
-          <span className="h-1.5 w-1.5 rounded-full bg-amber-500 sm:h-2 sm:w-2" /> Mod
+          <span className="h-1.5 w-1.5 rounded-full bg-amber-500 sm:h-2 sm:w-2" /> {t.mod}
         </span>
         <span className="flex items-center gap-1">
-          <span className="h-1.5 w-1.5 rounded-full bg-red-600 sm:h-2 sm:w-2" /> Jam
+          <span className="h-1.5 w-1.5 rounded-full bg-red-600 sm:h-2 sm:w-2" /> {t.jam}
         </span>
       </div>
     </div>

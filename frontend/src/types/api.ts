@@ -21,6 +21,11 @@ export interface PlaceSearchResponse {
   results: PlacePoint[];
 }
 
+export interface PlaceReverseResponse {
+  provider: string;
+  place: PlacePoint;
+}
+
 export interface SegmentState {
   from_id: string;
   to_id: string;

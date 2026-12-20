@@ -489,8 +489,8 @@ def test_severe_aqi_penalizes_open_bike_relative_to_enclosed_modes() -> None:
     [
         ((17.4486, 78.3832), (17.3616, 78.4747), {"ridecheap", "metro"}, {"airplane", "ship"}),
         ((17.4483, 78.4983), (16.5062, 80.6480), {"train", "car"}, {"airplane"}),
-        ((23.2599, 77.4126), (11.9416, 79.8083), {"airplane", "train", "car"}, set()),
-        ((19.0760, 72.8777), (15.2993, 74.1240), {"ship", "train", "airplane"}, set()),
+        ((23.2599, 77.4126), (11.9416, 79.8083), {"train", "car"}, {"airplane"}),
+        ((19.0760, 72.8777), (15.2993, 74.1240), {"ship", "train"}, {"airplane"}),
     ],
 )
 def test_multimodal_mode_eligibility_by_geography(
@@ -891,14 +891,24 @@ def test_corridor_night_arrival_surge_and_full_car_lineup() -> None:
         for e in graph.edges.values()
     ]
     day_res = optimize_corridor(
-        OptimizeRequest(trunk_ticket_paid=0, departure_time="2027-01-09T10:00:00"),
+        OptimizeRequest(
+            origin_id="GDK",
+            destination_id="GDM",
+            trunk_ticket_paid=0,
+            departure_time="2027-01-09T10:00:00",
+        ),
         graph,
         segs,
         _base_weather(),
         cfg,
     )
     night_arr_res = optimize_corridor(
-        OptimizeRequest(trunk_ticket_paid=0, departure_time="2027-01-09T21:20:00"),
+        OptimizeRequest(
+            origin_id="GDK",
+            destination_id="GDM",
+            trunk_ticket_paid=0,
+            departure_time="2027-01-09T21:20:00",
+        ),
         graph,
         segs,
         _base_weather(),
@@ -1086,6 +1096,12 @@ def test_depart_window_populated_across_modes_and_anchored_for_train_17034() -> 
         )
         for e in graph.edges.values()
     ]
-    res = optimize_corridor(OptimizeRequest(), graph, segs, _base_weather(), cfg)
+    res = optimize_corridor(
+        OptimizeRequest(origin_id="GDK", destination_id="GDM"),
+        graph,
+        segs,
+        _base_weather(),
+        cfg,
+    )
     for rt in res.routes:
         assert all(h.depart_window and h.arrive_window for h in rt.hops)

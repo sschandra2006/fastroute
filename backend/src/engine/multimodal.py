@@ -729,56 +729,32 @@ def add_multimodal_options(
                 )
                 mm_sched_dep = mm_t.departure
                 mm_sched_arr = mm_t.board_arrival
-            else:
-                mm_sched_dep = ""
-                mm_sched_arr = ""
-                mod = base_dt.hour * 60 + base_dt.minute
-                is_closed = 30 <= mod < 270
-                if is_closed:
-                    mm_wait = float(270 - mod)
-                elif (480 <= mod <= 660) or (1020 <= mod <= 1200):
-                    mm_wait = (
-                        18.0 if mm_a[0].line == "phase1" and mm_b[0].line == "phase1" else 40.0
-                    )
-                else:
-                    mm_wait = (
-                        35.0 if mm_a[0].line == "phase1" and mm_b[0].line == "phase1" else 55.0
-                    )
-                mm_dur = round(max(10.0, mm_track_km * 1.85), 1)
-                mm_title = f"MMTS Suburban Train ({mm_a[0].code} → {mm_b[0].code})"
-                mm_core = f"SCR MMTS Local ({mm_a[0].code} → {mm_b[0].code})"
-                mm_note = (
-                    "Night closure (00:30–04:30): first MMTS departs 04:30 AM."
-                    if is_closed
-                    else "Estimated SCR MMTS corridor + feeder ride (verify live NTES headway)."
+                opt, st = _build_hub_chain_option(
+                    "mmts_rail",
+                    mm_title,
+                    "mmts",
+                    "mmts_rail",
+                    origin_node,
+                    mm_a[0],
+                    mm_b[0],
+                    dest_node,
+                    mm_core,
+                    mm_track_km,
+                    mm_dur,
+                    mm_wait,
+                    10.0,
+                    (5.0, 20.0),
+                    req,
+                    base_dt,
+                    legs_map,
+                    mm_note,
+                    data_authenticity=mm_auth,
+                    weather=weather,
+                    core_sched_dep_hhmm=mm_sched_dep,
+                    core_sched_arr_hhmm=mm_sched_arr,
                 )
-                mm_auth = "Hub-Anchored Estimate"
-            opt, st = _build_hub_chain_option(
-                "mmts_rail",
-                mm_title,
-                "mmts",
-                "mmts_rail",
-                origin_node,
-                mm_a[0],
-                mm_b[0],
-                dest_node,
-                mm_core,
-                mm_track_km,
-                mm_dur,
-                mm_wait,
-                10.0,
-                (5.0, 20.0),
-                req,
-                base_dt,
-                legs_map,
-                mm_note,
-                data_authenticity=mm_auth,
-                weather=weather,
-                core_sched_dep_hhmm=mm_sched_dep,
-                core_sched_arr_hhmm=mm_sched_arr,
-            )
-            opts.append(opt)
-            extra_stops.extend(st)
+                opts.append(opt)
+                extra_stops.extend(st)
 
     if direct_km >= 75.0:
         r_a = best_enroute_hub(
@@ -816,14 +792,20 @@ def add_multimodal_options(
                 depart_dt=station_arr_dt,
             )
             if not real_trains:
+                orig_search_km = max(45.0, min(200.0, r_a[1] + 60.0))
+                dest_search_km = max(55.0, min(200.0, r_b[1] + 60.0))
                 orig_cands = [(r_a[0], r_a[1])] + [
                     (h, d)
-                    for h, d in top_hubs(origin_node.lat, origin_node.lon, r_hubs, 45.0, limit=6)
+                    for h, d in top_hubs(
+                        origin_node.lat, origin_node.lon, r_hubs, orig_search_km, limit=6
+                    )
                     if h.id != r_a[0].id
                 ]
                 dest_cands = [(r_b[0], r_b[1])] + [
                     (h, d)
-                    for h, d in top_hubs(dest_node.lat, dest_node.lon, r_hubs, 55.0, limit=6)
+                    for h, d in top_hubs(
+                        dest_node.lat, dest_node.lon, r_hubs, dest_search_km, limit=6
+                    )
                     if h.id != r_b[0].id
                 ]
                 pair_cands: list[tuple[float, TransitHub, TransitHub]] = []
@@ -1134,17 +1116,12 @@ def add_multimodal_options(
             if air_km >= 180.0:
                 added_air_pair = (a_a[0].id, a_b[0].id)
                 pair_key = (a_a[0].code, a_b[0].code)
-                api_queried = pair_key in flights_map
                 f_list = flights_map.get(pair_key, [])
-                ranked_flights: list[tuple[LiveFlightOffer | None, float]]
-                if f_list:
-                    ranked_flights = [
-                        (o, w) for o, w in _rank_flights_for_time(f_list, base_dt)[:3]
-                    ]
-                elif not api_queried:
-                    ranked_flights = [(None, 90.0)]
-                else:
-                    ranked_flights = []
+                ranked_flights: list[tuple[LiveFlightOffer | None, float]] = (
+                    [(o, w) for o, w in _rank_flights_for_time(f_list, base_dt)[:3]]
+                    if f_list
+                    else []
+                )
                 for f_idx, (live_f, f_wait) in enumerate(ranked_flights):
                     if live_f is not None:
                         f_dur = live_f.duration_min
@@ -1243,10 +1220,9 @@ def add_multimodal_options(
             gw_air_km = round(dist_km(g_a[0].lat, g_a[0].lon, g_b[0].lat, g_b[0].lon), 1)
             if gw_air_km >= 180.0:
                 gw_pair_key = (g_a[0].code, g_b[0].code)
-                gw_api_queried = gw_pair_key in flights_map
                 gf_list = flights_map.get(gw_pair_key, [])
-                if gf_list or not gw_api_queried:
-                    ranked_gf = _rank_flights_for_time(gf_list, base_dt) if gf_list else []
+                if gf_list:
+                    ranked_gf = _rank_flights_for_time(gf_list, base_dt)
                     live_gf, g_wait = ranked_gf[0] if ranked_gf else (None, 90.0)
                     if live_gf is not None:
                         g_dur = live_gf.duration_min

@@ -1121,8 +1121,12 @@ def optimize_corridor(
 ) -> OptimizeResponse:
     """Evaluate paths between any benchmark From/To pair, sorted fastest-first with ranges."""
     seg_map, edge_map = _build_bidirectional_maps(graph, segments)
-    origin_node = graph.stops.get(req.origin_id, graph.stops["GDK"])
-    dest_node = graph.stops.get(req.destination_id, graph.stops["GDM"])
+    if not req.origin_id or req.origin_id not in graph.stops:
+        raise ValueError(f"Unknown origin_id: {req.origin_id!r}")
+    if not req.destination_id or req.destination_id not in graph.stops:
+        raise ValueError(f"Unknown destination_id: {req.destination_id!r}")
+    origin_node = graph.stops[req.origin_id]
+    dest_node = graph.stops[req.destination_id]
     base_dt = _parse_departure_dt(req.departure_time)
 
     is_inbound_regional = origin_node.id in {"GDK", "SHMP"} and dest_node.id not in {

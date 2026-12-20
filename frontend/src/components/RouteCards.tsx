@@ -9,11 +9,14 @@ import {
   GitBranch,
   Plane,
   Ship,
+  Sparkles,
+  ThermometerSnowflake,
   TrainFront,
   TramFront,
 } from "lucide-react";
 import { formatCostRange, formatDurationRange } from "../lib/api";
-import type { RouteOption } from "../types/api";
+import { useI18n } from "../lib/i18n";
+import type { RouteOption, SwitchDecision, WeatherSnapshot } from "../types/api";
 
 export type ModeFilter =
   | "all"
@@ -45,6 +48,9 @@ export const VEHICLE_FILTERS: { id: ModeFilter; label: string }[] = [
 interface RouteCardsProps {
   routes: RouteOption[];
   selectedRouteId: string;
+  weather?: WeatherSnapshot | null;
+  switchDecision?: SwitchDecision | null;
+  dataSources?: string[];
   onInspectRoute: (routeId: string) => void;
 }
 
@@ -143,12 +149,52 @@ export function getAvailableVehicleFilters(
   return available;
 }
 
+function shortHopLabel(rawName: string): string {
+  const codeMatch = /\(([A-Z0-9-]{2,6})\)/.exec(rawName);
+  if (codeMatch) return codeMatch[1];
+  const clean = rawName
+    .split(" (")[0]
+    .split(",")[0]
+    .replace(/\b(Bus Stand|Railway Station|Junction|X Roads|Airport)\b/gi, "")
+    .trim();
+  if (!clean) return rawName.slice(0, 12);
+  return clean.length > 14 ? `${clean.slice(0, 12).trim()}…` : clean;
+}
+
+/** Build a clean human-readable stop chain without exposing internal IDs like CUSTOM_ORIGIN. */
+export function formatStopChain(route: RouteOption): string {
+  if (route.hops.length === 0) return "";
+  const labels = [shortHopLabel(route.hops[0].from_name)];
+  for (const hop of route.hops) {
+    const next = shortHopLabel(hop.to_name);
+    if (next && next !== labels[labels.length - 1]) labels.push(next);
+  }
+  return labels.join(" → ");
+}
+
+/** Extract concise generative tip appended by Amazon Bedrock inside switch_decision.reason. */
+export function extractBedrockTip(reason?: string | null): string | null {
+  if (!reason) return null;
+  const match = /AI Tip:\s*(.+)$/i.exec(reason);
+  if (!match) return null;
+  const tip = match[1].trim();
+  return tip.length > 0 ? tip : null;
+}
+
 export function RouteCards({
   routes,
   selectedRouteId,
+  weather = null,
+  switchDecision = null,
+  dataSources = [],
   onInspectRoute,
 }: RouteCardsProps) {
+  const { t } = useI18n();
   const [modeFilter, setModeFilter] = useState<ModeFilter>("all");
+  const bedrockTip = extractBedrockTip(switchDecision?.reason);
+  const isWinterAlert =
+    weather !== null && (weather.fog_risk !== "clear" || weather.temperature_c <= 15);
+  const visKm = weather ? (weather.visibility_m / 1000).toFixed(1) : null;
 
   useEffect(() => {
     setModeFilter("all");
@@ -170,6 +216,63 @@ export function RouteCards({
 
   return (
     <div>
+      {weather && (
+        <div
+          className={`border-b px-3 py-1.5 text-[11px] sm:px-3.5 ${
+            weather.fog_risk === "dense_fog"
+              ? "border-red-100 bg-red-50/70 text-red-900"
+              : isWinterAlert
+                ? "border-amber-100 bg-amber-50/70 text-amber-900"
+                : "border-slate-100 bg-slate-50/70 text-slate-600"
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+            <span className="inline-flex items-center gap-1 font-medium">
+              <ThermometerSnowflake
+                className={`h-3 w-3 shrink-0 ${
+                  weather.fog_risk === "dense_fog"
+                    ? "text-red-600"
+                    : isWinterAlert
+                      ? "text-amber-600"
+                      : "text-green-600"
+                }`}
+              />
+              <span className="font-semibold text-slate-900">
+                {Math.round(weather.temperature_c)}°C
+              </span>
+              <span>·</span>
+              <span>{t.fogLabels[weather.fog_risk]}</span>
+              {visKm && (
+                <>
+                  <span>·</span>
+                  <span>
+                    {visKm} km {t.visibility}
+                  </span>
+                </>
+              )}
+            </span>
+            {weather.aqi != null && weather.aqi > 0 && (
+              <span className="shrink-0 rounded bg-white/80 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
+                AQI {Math.round(weather.aqi)}
+              </span>
+            )}
+          </div>
+          {isWinterAlert && (
+            <div className="mt-0.5 text-[10px] opacity-90">{t.winterFogNote}</div>
+          )}
+        </div>
+      )}
+      {bedrockTip && (
+        <div className="flex items-start gap-1.5 border-b border-slate-100 bg-emerald-50/40 px-3 py-1.5 text-[11px] text-slate-700 sm:px-3.5">
+          <Sparkles className="mt-0.5 h-3 w-3 shrink-0 text-green-600" />
+          <div className="min-w-0 leading-snug">
+            <span className="mr-1.5 rounded bg-green-100 px-1 py-0.5 text-[9px] font-bold uppercase tracking-wide text-green-800">
+              {t.bedrockTip}
+            </span>
+            <span>{bedrockTip}</span>
+          </div>
+        </div>
+      )}
       {quickestRoute && cheapestRoute && routes.length > 1 && (
         <div className="flex items-center justify-between gap-2 border-b border-slate-100 bg-green-50/70 px-3 py-1.5 text-[11px] sm:px-3.5 sm:py-2">
           <button
@@ -177,7 +280,7 @@ export function RouteCards({
             onClick={() => onInspectRoute(quickestRoute.id)}
             className="min-w-0 truncate text-left font-medium text-green-800 hover:underline"
           >
-            <span className="font-bold">Fastest:</span>{" "}
+            <span className="font-bold">{t.fastest}</span>{" "}
             {formatDurationRange(quickestRoute.duration_range_min)}
           </button>
           <button
@@ -185,7 +288,7 @@ export function RouteCards({
             onClick={() => onInspectRoute(cheapestRoute.id)}
             className="shrink-0 font-medium text-slate-800 hover:underline"
           >
-            <span className="font-bold">Cheapest:</span>{" "}
+            <span className="font-bold">{t.cheapest}</span>{" "}
             {formatCostRange(cheapestRoute.cost.cost_range_inr)}
           </button>
         </div>
@@ -193,7 +296,7 @@ export function RouteCards({
       {routes.length > 0 && availableChips.length > 1 && (
         <div className="border-b border-slate-100 px-3 py-1.5 sm:px-3.5">
           <div className="mb-1 text-[10px] font-medium text-slate-400">
-            First vehicle from your location
+            {t.firstVehicleCaption}
           </div>
           <div
             role="group"
@@ -214,7 +317,7 @@ export function RouteCards({
                       : "bg-slate-100 text-slate-700 hover:bg-slate-200/70"
                   }`}
                 >
-                  {chip.label}
+                  {t.modes[chip.id]}
                 </button>
               );
             })}
@@ -265,12 +368,12 @@ export function RouteCards({
                     )}
                     {isTopQuickest && (
                       <span className="rounded bg-green-100 px-1.5 py-0.5 text-[10px] font-semibold text-green-800">
-                        Quickest
+                        {t.quickest}
                       </span>
                     )}
                     {isTopCheapest && (
                       <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
-                        Cheapest
+                        {t.cheapest.replace(":", "")}
                       </span>
                     )}
                   </div>
@@ -295,10 +398,8 @@ export function RouteCards({
 
                   {finalArriveWindow && (
                     <div className="mt-0.5 truncate text-[10px] text-slate-400 sm:text-[11px]">
-                      Drop {finalArriveWindow} ·{" "}
-                      {route.stops
-                        .map((sid, idx) => `${String.fromCharCode(65 + idx)}:${sid}`)
-                        .join(" → ")}
+                      {t.dropPrefix} {finalArriveWindow}
+                      {formatStopChain(route) ? ` · ${formatStopChain(route)}` : ""}
                     </div>
                   )}
                 </div>
@@ -309,8 +410,13 @@ export function RouteCards({
                   <div className="text-[13px] font-bold text-slate-900 sm:text-base">
                     {formatCostRange(route.cost.cost_range_inr)}
                   </div>
-                  <div className="max-w-[78px] truncate text-[10px] text-slate-400 sm:max-w-[110px] sm:text-[11px]">
-                    {route.cost.formula}
+                  <div
+                    title={`Per-leg fares (INR): ${route.cost.formula}`}
+                    className="max-w-[92px] truncate text-[10px] text-slate-400 sm:max-w-[120px] sm:text-[11px]"
+                  >
+                    {route.cost.formula.includes("+")
+                      ? `Legs: ${route.cost.formula}`
+                      : `₹${route.cost.formula}`}
                   </div>
                 </div>
                 <ChevronRight className="h-3.5 w-3.5 text-slate-400 sm:h-4 sm:w-4" />
@@ -319,6 +425,11 @@ export function RouteCards({
           );
         })}
       </div>
+      {dataSources.length > 0 && (
+        <div className="border-t border-slate-100 px-3 py-2 text-[10px] text-slate-400 sm:px-3.5">
+          {dataSources.join(" · ")}
+        </div>
+      )}
     </div>
   );
 }

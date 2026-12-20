@@ -13,13 +13,7 @@ import httpx
 from config import Settings
 from data.aws_services import ddb_cache_get, ddb_cache_put
 from data.gtfs_loader import CorridorGraph
-from data.multimodal_hubs import (
-    AIRPORT_HUBS,
-    BUS_HUBS,
-    METRO_HUBS,
-    RAIL_HUBS,
-    dist_km,
-)
+from data.multimodal_hubs import dist_km
 from models import PlacePoint
 
 _PLACE_CACHE: dict[str, tuple[float, tuple[str, list[PlacePoint]]]] = {}
@@ -153,6 +147,7 @@ async def fetch_google_routes(
         "origin": {"location": {"latLng": {"latitude": origin_lat, "longitude": origin_lon}}},
         "destination": {"location": {"latLng": {"latitude": dest_lat, "longitude": dest_lon}}},
         "travelMode": travel_mode,
+        "languageCode": "en",
         "units": "METRIC",
     }
     if depart_dt is not None:
@@ -275,66 +270,38 @@ async def fetch_google_routes(
         return []
 
 
-def _fallback_hub_places(cleaned: str) -> list[PlacePoint]:
-    q_norm = cleaned.strip().lower()
-    alias = _CITY_ALIASES.get(q_norm, "")
-    terms = [t for t in (alias, q_norm) if t]
-    out: list[PlacePoint] = []
-    seen: set[tuple[float, float]] = set()
-    for term in terms:
-        for hub in (*BUS_HUBS, *AIRPORT_HUBS, *RAIL_HUBS, *METRO_HUBS):
-            if term in hub.name.lower() or term == hub.code.lower():
-                pt = (round(hub.lat, 4), round(hub.lon, 4))
-                if pt in seen:
-                    continue
-                seen.add(pt)
-                display = (
-                    term.title()
-                    if term == "puducherry" and hub.name.lower().startswith("puducherry")
-                    else hub.name
-                )
-                out.append(
-                    PlacePoint(
-                        id="CUSTOM",
-                        name=display,
-                        lat=hub.lat,
-                        lon=hub.lon,
-                        address=f"{hub.name}, India",
-                    )
-                )
-                if len(out) >= 5:
-                    return out
-    return out
-
-
 async def search_places(
     query: str,
     graph: CorridorGraph,
     settings: Settings,
-    bias_lat: float = 17.48,
-    bias_lon: float = 78.48,
+    bias_lat: float | None = None,
+    bias_lon: float | None = None,
 ) -> tuple[str, list[PlacePoint]]:
     """Search matching corridor stops plus Google Places API / AWS / OSM Nominatim results."""
     cleaned = query.strip()
     norm = cleaned.lower()
     cache_key = (
         norm
-        if abs(bias_lat - 17.48) < 0.01 and abs(bias_lon - 78.48) < 0.01
+        if bias_lat is None or bias_lon is None
         else f"{norm}@{round(bias_lat, 1)},{round(bias_lon, 1)}"
     )
 
-    # Instant matching corridor stops
-    local_matches = [
-        PlacePoint(
-            id=stop.id,
-            name=stop.name,
-            lat=stop.lat,
-            lon=stop.lon,
-            address=" · ".join(stop.modes),
-        )
-        for stop in graph.stops.values()
-        if not norm or norm in stop.name.lower() or norm in stop.id.lower()
-    ]
+    # Instant matching corridor stops when query explicitly matches one
+    local_matches = (
+        [
+            PlacePoint(
+                id=stop.id,
+                name=stop.name,
+                lat=stop.lat,
+                lon=stop.lon,
+                address=" · ".join(stop.modes),
+            )
+            for stop in graph.stops.values()
+            if norm in stop.name.lower() or norm in stop.id.lower()
+        ]
+        if norm
+        else []
+    )
     if len(cleaned) < 2:
         return "corridor_stops", local_matches
 
@@ -376,13 +343,23 @@ async def search_places(
                         },
                         json={
                             "textQuery": cleaned,
-                            "locationBias": {
-                                "circle": {
-                                    "center": {"latitude": bias_lat, "longitude": bias_lon},
-                                    "radius": 50000.0,
-                                }
-                            },
+                            "languageCode": "en",
                             "maxResultCount": 5,
+                            **(
+                                {
+                                    "locationBias": {
+                                        "circle": {
+                                            "center": {
+                                                "latitude": bias_lat,
+                                                "longitude": bias_lon,
+                                            },
+                                            "radius": 50000.0,
+                                        }
+                                    }
+                                }
+                                if bias_lat is not None and bias_lon is not None
+                                else {}
+                            ),
                         },
                     )
                     resp.raise_for_status()
@@ -416,12 +393,6 @@ async def search_places(
 
         if not remote_results:
             remote_results, provider = await _search_nominatim(client, cleaned)
-
-    if not local_matches and not remote_results:
-        fallback = _fallback_hub_places(cleaned)
-        if fallback:
-            remote_results = fallback
-            provider = "indian_hubs_fallback"
 
     merged = local_matches + remote_results
     if merged:
@@ -555,6 +526,7 @@ async def _search_nominatim(
                 "addressdetails": 1,
                 "limit": 5,
                 "countrycodes": "in",
+                "accept-language": "en",
             },
             headers={"User-Agent": "FastRoute/0.1 (+https://github.com/sschandra2006/fastroute)"},
         )
@@ -586,3 +558,115 @@ async def _search_nominatim(
         return out, ("openstreetmap_nominatim" if out else "corridor_stops")
     except (httpx.HTTPError, KeyError, TypeError, ValueError):
         return [], "corridor_stops"
+
+
+async def reverse_geocode(
+    lat: float,
+    lon: float,
+    settings: Settings,
+) -> tuple[str, PlacePoint]:
+    """Resolve real GPS coordinates to a human-readable place name via AWS/Google/Nominatim."""
+    order = ("aws", "google") if settings.routing_provider_priority == "aws" else ("google", "aws")
+    async with httpx.AsyncClient(timeout=max(5.0, settings.http_timeout_seconds)) as client:
+        for p_name in order:
+            if p_name == "aws" and settings.aws_use_location:
+                from data.aws_location import reverse_geocode_aws
+
+                aws_place = await reverse_geocode_aws(lat, lon, settings)
+                if aws_place is not None:
+                    return "aws_location_reverse", aws_place
+            elif p_name == "google" and settings.google_maps_api_key:
+                try:
+                    resp = await client.get(
+                        "https://maps.googleapis.com/maps/api/geocode/json",
+                        params={
+                            "latlng": f"{lat},{lon}",
+                            "key": settings.google_maps_api_key,
+                            "language": "en",
+                        },
+                    )
+                    resp.raise_for_status()
+                    results = resp.json().get("results") or []
+                    if results:
+                        top = results[0]
+                        addr = str(top.get("formatted_address") or "").strip()
+                        parts = [p.strip() for p in addr.split(",") if p.strip()]
+                        name = parts[0] if parts else f"{lat:.4f}, {lon:.4f}"
+                        if len(parts) >= 2 and name.lower().startswith("plus code"):
+                            name = parts[1]
+                        return (
+                            "google_geocoding",
+                            PlacePoint(
+                                id="CUSTOM",
+                                name=name[:120],
+                                lat=round(lat, 5),
+                                lon=round(lon, 5),
+                                address=(addr or name)[:256],
+                            ),
+                        )
+                except (httpx.HTTPError, KeyError, TypeError, ValueError):
+                    pass
+
+        try:
+            resp = await client.get(
+                "https://nominatim.openstreetmap.org/reverse",
+                params={
+                    "lat": lat,
+                    "lon": lon,
+                    "format": "json",
+                    "zoom": 16,
+                    "accept-language": "en",
+                },
+                headers={
+                    "User-Agent": "FastRoute/0.1 (+https://github.com/sschandra2006/fastroute)"
+                },
+            )
+            resp.raise_for_status()
+            item = resp.json()
+            display = str(item.get("display_name") or "").strip()
+            osm_addr = item.get("address", {}) if isinstance(item.get("address"), dict) else {}
+            short_name = str(
+                osm_addr.get("neighbourhood")
+                or osm_addr.get("suburb")
+                or osm_addr.get("road")
+                or osm_addr.get("town")
+                or osm_addr.get("village")
+                or osm_addr.get("city")
+                or (display.split(",")[0].strip() if display else "")
+            ).strip()
+            if short_name:
+                formatted = _format_region_parts(
+                    short_name,
+                    [
+                        osm_addr.get("suburb") or osm_addr.get("town") or osm_addr.get("village"),
+                        osm_addr.get("city")
+                        or osm_addr.get("county")
+                        or osm_addr.get("state_district"),
+                        osm_addr.get("state"),
+                        "India",
+                    ],
+                    display or short_name,
+                )
+                return (
+                    "openstreetmap_nominatim",
+                    PlacePoint(
+                        id="CUSTOM",
+                        name=short_name[:120],
+                        lat=round(lat, 5),
+                        lon=round(lon, 5),
+                        address=formatted[:256],
+                    ),
+                )
+        except (httpx.HTTPError, KeyError, TypeError, ValueError):
+            pass
+
+    return (
+        "coordinates",
+        PlacePoint(
+            id="CUSTOM",
+            name=f"Current Location ({lat:.4f}, {lon:.4f})",
+            lat=round(lat, 5),
+            lon=round(lon, 5),
+            address=f"{lat:.5f}, {lon:.5f}",
+        ),
+    )

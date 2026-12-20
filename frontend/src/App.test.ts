@@ -5,6 +5,8 @@ import {
   parseTime12To24,
 } from "./components/DepartModal";
 import {
+  extractBedrockTip,
+  formatStopChain,
   getAvailableVehicleFilters,
   getFirstVehicleFilter,
   orderRoutesTopTwo,
@@ -180,6 +182,23 @@ describe("vehicle filter and top-two ordering", () => {
     expect(res.quickestRoute?.id).toBe("best");
     expect(res.cheapestRoute?.id).toBe("best");
   });
+
+  it("formats readable stop chains without leaking CUSTOM_ORIGIN IDs", () => {
+    const route = makeRoute("r1", 60, 100, "train", ["bike_taxi", "train"]);
+    route.hops[0].from_name = "Everest Motor, Hyderabad";
+    route.hops[0].to_name = "Bhopal Jn (BPL)";
+    route.hops[1].from_name = "Bhopal Jn (BPL)";
+    route.hops[1].to_name = "Puducherry (PDY)";
+    expect(formatStopChain(route)).toBe("Everest Motor → BPL → PDY");
+  });
+
+  it("extracts concise Amazon Bedrock AI tips from switch_decision.reason", () => {
+    expect(extractBedrockTip("Stay on Trunk Bus · AI Tip: Fog ahead; take train.")).toBe(
+      "Fog ahead; take train.",
+    );
+    expect(extractBedrockTip("Normal routing explanation")).toBeNull();
+    expect(extractBedrockTip(null)).toBeNull();
+  });
 });
 
 describe("3D vehicle track helpers", () => {
@@ -354,5 +373,27 @@ describe("booking redirect links", () => {
     expect(links[0].provider).toBe("flights");
     expect(links[0].href).toContain("HYD");
     expect(links[0].href).toContain("DEL");
+  });
+
+  it("redirects BlaBlaCar carpool hops to BlaBlaCar instead of Uber or Ola", () => {
+    const links = getHopBookingLinks(
+      mkHop({
+        mode: "carpool",
+        bus_or_service: "BlaBlaCar Shared Seat (Hyderabad - Karimnagar - Ramagundam)",
+        from_name: "Everest Motor",
+        to_name: "Godavarikhani Bus Stand",
+        geometry: [
+          [17.5476, 78.4041],
+          [18.7485, 79.5125],
+        ],
+      }),
+    );
+    expect(links).toHaveLength(1);
+    expect(links[0].provider).toBe("blablacar");
+    expect(links[0].label).toBe("BlaBlaCar");
+    expect(links[0].href).toContain("https://www.blablacar.in/search?");
+    expect(links[0].href).toContain("fn=Everest%20Motor");
+    expect(links[0].href).toContain("tn=Godavarikhani%20Bus%20Stand");
+    expect(links[0].href).toContain("17.5476");
   });
 });

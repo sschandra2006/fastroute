@@ -1,39 +1,27 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
-import { ArrowUpDown, Clock, LocateFixed } from "lucide-react";
+import { ArrowUpDown, Clock, Globe, LocateFixed } from "lucide-react";
 import { DepartModal } from "./components/DepartModal";
+import { LanguageModal } from "./components/LanguageModal";
 import { PlaceInput } from "./components/PlaceInput";
 import { RideCheapModal } from "./components/RideCheapModal";
 import { RouteCards } from "./components/RouteCards";
 import { RouteDetailModal } from "./components/RouteDetailModal";
-import { evaluateJourney, fetchNearestStop, formatCostRange } from "./lib/api";
+import { evaluateJourney, formatCostRange, reverseGeocode } from "./lib/api";
+import { LANGUAGES, useI18n } from "./lib/i18n";
 import type { OptimizeRequest, OptimizeResponse, PlacePoint } from "./types/api";
 
 const MapCanvas = lazy(() =>
   import("./components/MapCanvas").then((m) => ({ default: m.MapCanvas })),
 );
 
-const DEFAULT_ORIGIN: PlacePoint = {
-  id: "GDK",
-  name: "Godavarikhani Bus Stand",
-  lat: 18.7485,
-  lon: 79.5125,
-  address: "TGSRTC Regional Bus",
-};
-
-const DEFAULT_DEST: PlacePoint = {
-  id: "GDM",
-  name: "Gandimaisamma X Roads",
-  lat: 17.5476,
-  lon: 78.4041,
-  address: "TGSRTC 24S/273 · City · RideCheap",
-};
-
 export function App() {
-  const [originPlace, setOriginPlace] = useState<PlacePoint>(DEFAULT_ORIGIN);
-  const [destPlace, setDestPlace] = useState<PlacePoint>(DEFAULT_DEST);
+  const { lang, t } = useI18n();
+  const activeLangMeta = LANGUAGES.find((l) => l.code === lang) ?? LANGUAGES[0];
+  const [originPlace, setOriginPlace] = useState<PlacePoint | null>(null);
+  const [destPlace, setDestPlace] = useState<PlacePoint | null>(null);
 
   const [data, setData] = useState<OptimizeResponse | null>(null);
-  const [selectedRouteId, setSelectedRouteId] = useState<string>("ridecheap_switch");
+  const [selectedRouteId, setSelectedRouteId] = useState<string>("");
   const [detailRouteId, setDetailRouteId] = useState<string | null>(null);
   const [focusedHopStep, setFocusedHopStep] = useState<number | null>(null);
   const [navigating, setNavigating] = useState(false);
@@ -44,11 +32,19 @@ export function App() {
   const [pinMode, setPinMode] = useState<"from" | "to" | null>(null);
   const [departureTime, setDepartureTime] = useState<string>("");
   const [showDepartPicker, setShowDepartPicker] = useState(false);
+  const [showLanguagePicker, setShowLanguagePicker] = useState(false);
   const [gpsStatus, setGpsStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
+    if (!originPlace || !destPlace) {
+      setData(null);
+      setError(null);
+      setLoading(false);
+      return;
+    }
+
     const sameStop = originPlace.id !== "CUSTOM" && originPlace.id === destPlace.id;
     const sameCoords =
       Math.abs(originPlace.lat - destPlace.lat) < 0.001 &&
@@ -111,39 +107,26 @@ export function App() {
       return;
     }
     setLocating(true);
-    setGpsStatus("Finding nearest stop…");
+    setGpsStatus("Finding your live location…");
     navigator.geolocation.getCurrentPosition(
       async (pos) => {
-        setUserLocation({ lat: pos.coords.latitude, lon: pos.coords.longitude });
+        const lat = pos.coords.latitude;
+        const lon = pos.coords.longitude;
+        setUserLocation({ lat, lon });
+        const fallbackPlace: PlacePoint = {
+          id: "CUSTOM",
+          name: `Current Location (${lat.toFixed(4)}, ${lon.toFixed(4)})`,
+          lat: Number(lat.toFixed(5)),
+          lon: Number(lon.toFixed(5)),
+          address: `${lat.toFixed(5)}, ${lon.toFixed(5)}`,
+        };
         try {
-          const nearest = await fetchNearestStop(pos.coords.latitude, pos.coords.longitude);
-          const stop = nearest.nearest_stop.stop;
-          const [lowEta, highEta] = nearest.nearest_stop.eta_range_min;
-          setGpsStatus(
-            `Nearest: ${stop.name.split(" (")[0]} (${nearest.nearest_stop.road_km} km · ${lowEta}–${highEta} min)`,
-          );
-          setOriginPlace({
-            id: stop.id,
-            name: stop.name,
-            lat: stop.lat,
-            lon: stop.lon,
-            address: stop.modes.join(" · "),
-          });
-          if (destPlace.id === stop.id) {
-            setDestPlace(
-              stop.id === "GDM"
-                ? {
-                    id: "ALWL",
-                    name: "Alwal (Rythu Bazar / Junction)",
-                    lat: 17.5015,
-                    lon: 78.5048,
-                    address: "Transfer hub",
-                  }
-                : DEFAULT_DEST,
-            );
-          }
+          const rev = await reverseGeocode(lat, lon);
+          setOriginPlace(rev.place);
+          setGpsStatus(`${t.liveLocation} ${rev.place.name}`);
         } catch {
-          setGpsStatus("Could not resolve nearest stop.");
+          setOriginPlace(fallbackPlace);
+          setGpsStatus(`${t.liveLocation} ${lat.toFixed(4)}, ${lon.toFixed(4)}`);
         } finally {
           setLocating(false);
         }
@@ -184,7 +167,7 @@ export function App() {
         : null;
 
   const formatChipTime = (iso: string) => {
-    if (!iso) return "Now";
+    if (!iso) return t.now;
     const dt = new Date(iso);
     if (Number.isNaN(dt.getTime())) return iso.slice(11, 16);
     return dt.toLocaleString("en-IN", {
@@ -219,36 +202,27 @@ export function App() {
     <div className="flex h-dvh flex-col overflow-hidden bg-white text-slate-900 lg:flex-row">
       {/* Map Region */}
       <div className="relative h-[36vh] min-h-[210px] max-h-[320px] w-full shrink-0 lg:order-2 lg:h-full lg:max-h-none lg:flex-1">
-        {data ? (
-          <Suspense
-            fallback={
-              <div className="flex h-full items-center justify-center bg-slate-100 text-xs text-slate-500">
-                Loading map…
-              </div>
-            }
-          >
-            <MapCanvas
-              stops={data.stops}
-              routes={data.routes}
-              selectedRouteId={selectedRouteId}
-              focusedHopStep={focusedHopStep}
-              navigating={navigating}
-              pinMode={pinMode}
-              onSetPinMode={setPinMode}
-              onMapPickPin={handleMapPickPin}
-              onToggleNavigate={() => setNavigating((v) => !v)}
-              onSelectHop={setFocusedHopStep}
-            />
-          </Suspense>
-        ) : error ? (
-          <div className="flex h-full items-center justify-center bg-slate-100 px-4 text-center text-xs text-slate-600">
-            Map unavailable until routes load.
-          </div>
-        ) : (
-          <div className="flex h-full items-center justify-center bg-slate-100 text-xs text-slate-500">
-            Loading map…
-          </div>
-        )}
+        <Suspense
+          fallback={
+            <div className="flex h-full items-center justify-center bg-slate-100 text-xs text-slate-500">
+              Loading map…
+            </div>
+          }
+        >
+          <MapCanvas
+            stops={data?.stops ?? []}
+            routes={data?.routes ?? []}
+            selectedRouteId={selectedRouteId}
+            focusedHopStep={focusedHopStep}
+            navigating={navigating}
+            userLocation={userLocation}
+            pinMode={pinMode}
+            onSetPinMode={setPinMode}
+            onMapPickPin={handleMapPickPin}
+            onToggleNavigate={() => setNavigating((v) => !v)}
+            onSelectHop={setFocusedHopStep}
+          />
+        </Suspense>
       </div>
 
       {/* Main Sheet */}
@@ -264,7 +238,18 @@ export function App() {
             <span className="text-slate-950">Route</span>
           </h1>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1 sm:gap-1.5">
+            <button
+              type="button"
+              onClick={() => setShowLanguagePicker(true)}
+              aria-label="Choose language"
+              className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 sm:px-2.5 sm:text-xs"
+            >
+              <Globe className="h-3 w-3 text-green-600 sm:h-3.5 sm:w-3.5" />
+              <span className="sm:hidden">{activeLangMeta.shortLabel}</span>
+              <span className="hidden sm:inline">{activeLangMeta.nativeName}</span>
+            </button>
+
             <button
               type="button"
               onClick={() => setShowDepartPicker((v) => !v)}
@@ -286,7 +271,7 @@ export function App() {
               className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60 sm:px-2.5 sm:text-xs"
             >
               <LocateFixed className="h-3 w-3 text-green-600 sm:h-3.5 sm:w-3.5" />
-              {locating ? "Locating…" : "Near Me"}
+              {locating ? t.locating : t.nearMe}
             </button>
           </div>
         </header>
@@ -303,16 +288,16 @@ export function App() {
             <div className="min-w-0 flex-1 divide-y divide-slate-100 rounded-xl border border-slate-200 bg-slate-50/50">
               <PlaceInput
                 id="from-input"
-                label="From"
-                placeholder="Enter pickup place or stop…"
+                label={t.from}
+                placeholder={t.fromPlaceholder}
                 value={originPlace}
                 biasLocation={userLocation}
                 onSelect={setOriginPlace}
               />
               <PlaceInput
                 id="to-input"
-                label="To"
-                placeholder="Where do you want to go?"
+                label={t.to}
+                placeholder={t.toPlaceholder}
                 value={destPlace}
                 biasLocation={userLocation}
                 onSelect={setDestPlace}
@@ -351,10 +336,15 @@ export function App() {
             </div>
           )}
 
-          {loading && !data && (
-            <div className="p-6 text-center text-xs text-slate-500">
-              Calculating live routes &amp; traffic…
+          {!originPlace || !destPlace ? (
+            <div className="m-3 rounded-2xl border border-slate-100 bg-slate-50 px-4 py-6 text-center">
+              <p className="text-xs font-semibold text-slate-800">{t.emptyHeading}</p>
+              <p className="mt-1 text-[11px] text-slate-500">{t.emptyBody}</p>
             </div>
+          ) : null}
+
+          {loading && !data && originPlace && destPlace && (
+            <div className="p-6 text-center text-xs text-slate-500">{t.calculating}</div>
           )}
 
           {loading && data && (
@@ -363,7 +353,7 @@ export function App() {
               aria-live="polite"
               className="border-b border-slate-100 bg-slate-50 px-3.5 py-1.5 text-[11px] font-medium text-slate-600"
             >
-              Updating routes…
+              {t.updating}
             </div>
           )}
 
@@ -371,6 +361,9 @@ export function App() {
             <RouteCards
               routes={data.routes}
               selectedRouteId={selectedRouteId}
+              weather={data.weather}
+              switchDecision={data.switch_decision}
+              dataSources={data.data_sources}
               onInspectRoute={(id) => {
                 setSelectedRouteId(id);
                 setFocusedHopStep(null);
@@ -395,11 +388,11 @@ export function App() {
                 {activeDropGroup && (
                   <span className="absolute -top-2.5 left-0 max-w-[calc(100vw-1.5rem)] truncate rounded-full bg-green-600 px-2 py-0.5 text-[9.5px] font-semibold text-white sm:text-[10px] lg:max-w-[400px]">
                     {activeDropHubLabel && activeDropHubLabel !== data.origin.name.split(" (")[0]
-                      ? `Drop (${activeDropHubLabel}) ${formatCostRange(activeDropGroup.fare_range_inr)}`
-                      : `Drop ${formatCostRange(activeDropGroup.fare_range_inr)}`}
+                      ? `${t.dropPrefix} (${activeDropHubLabel}) ${formatCostRange(activeDropGroup.fare_range_inr)}`
+                      : `${t.dropPrefix} ${formatCostRange(activeDropGroup.fare_range_inr)}`}
                   </span>
                 )}
-                Ride Apps
+                {t.rideApps}
               </button>
 
               <button
@@ -411,7 +404,7 @@ export function App() {
                     : "bg-green-600 hover:bg-green-700"
                 }`}
               >
-                {navigating ? "Pause Navigation" : "Start Navigation"}
+                {navigating ? t.pauseNavigation : t.startNavigation}
               </button>
             </div>
           </footer>
@@ -467,6 +460,8 @@ export function App() {
         onApply={setDepartureTime}
         onClose={() => setShowDepartPicker(false)}
       />
+
+      <LanguageModal open={showLanguagePicker} onClose={() => setShowLanguagePicker(false)} />
     </div>
   );
 }

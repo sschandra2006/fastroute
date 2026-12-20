@@ -21,7 +21,7 @@ from data.aws_services import (
     emit_cloudwatch_metrics,
     generate_bedrock_advice,
 )
-from data.google_maps import search_places
+from data.google_maps import reverse_geocode, search_places
 from data.gtfs_loader import load_corridor_graph
 from data.live_flights import LiveFlightOffer, fetch_live_flight_offers
 from data.live_hubs import (
@@ -55,6 +55,7 @@ from models import (
     OptimizeRequest,
     OptimizeResponse,
     PlacePoint,
+    PlaceReverseResponse,
     PlaceSearchResponse,
     RideCheapRequest,
     RideCheapResponse,
@@ -124,10 +125,17 @@ def create_app() -> FastAPI:
     ) -> PlaceSearchResponse:
         graph = load_corridor_graph()
         cfg = get_settings()
-        b_lat = 17.48 if lat is None else lat
-        b_lon = 78.48 if lon is None else lon
-        provider, results = await search_places(q, graph, cfg, bias_lat=b_lat, bias_lon=b_lon)
+        provider, results = await search_places(q, graph, cfg, bias_lat=lat, bias_lon=lon)
         return PlaceSearchResponse(query=q, provider=provider, results=results)
+
+    @app.get("/places/reverse", response_model=PlaceReverseResponse)
+    async def places_reverse(
+        lat: float = Query(..., ge=-90.0, le=90.0),
+        lon: float = Query(..., ge=-180.0, le=180.0),
+    ) -> PlaceReverseResponse:
+        cfg = get_settings()
+        provider, place = await reverse_geocode(lat, lon, cfg)
+        return PlaceReverseResponse(provider=provider, place=place)
 
     @app.get("/stops/nearest", response_model=NearestStopsResponse)
     async def nearest_stops(
@@ -169,6 +177,10 @@ def create_app() -> FastAPI:
     async def ridecheap(req: RideCheapRequest) -> RideCheapResponse:
         cfg = get_settings()
         graph = load_corridor_graph()
+        if not req.pickup_id or not req.destination_id:
+            raise HTTPException(
+                status_code=400, detail="pickup_id and destination_id are required."
+            )
         if req.pickup_id not in graph.stops or req.destination_id not in graph.stops:
             raise HTTPException(status_code=404, detail="Unknown pickup or destination stop id.")
         if req.pickup_id == req.destination_id:
@@ -276,8 +288,24 @@ async def _evaluate_corridor(req: OptimizeRequest, persist: bool) -> OptimizeRes
     t0 = time.perf_counter()
     cfg = get_settings()
     graph = load_corridor_graph()
-    origin_target = req.origin_place or graph.stops.get(req.origin_id, graph.stops["GDK"])
-    dest_target = req.destination_place or graph.stops.get(req.destination_id, graph.stops["GDM"])
+    origin_target = req.origin_place or (
+        graph.stops.get(req.origin_id) if req.origin_id else None
+    )
+    dest_target = req.destination_place or (
+        graph.stops.get(req.destination_id) if req.destination_id else None
+    )
+    if origin_target is None or dest_target is None:
+        if (req.origin_place is None and not req.origin_id) or (
+            req.destination_place is None and not req.destination_id
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="Both origin and destination must be provided.",
+            )
+        raise HTTPException(
+            status_code=404,
+            detail="Unknown origin or destination stop id.",
+        )
     weather = await fetch_corridor_weather(
         cfg,
         lat=dest_target.lat,
@@ -300,12 +328,12 @@ async def _evaluate_corridor(req: OptimizeRequest, persist: bool) -> OptimizeRes
         origin_node = (
             _to_stop_node(req.origin_place, "origin", "CUSTOM_ORIGIN", known_ids)
             if has_custom_origin and req.origin_place is not None
-            else graph.stops[req.origin_id]
+            else graph.stops[req.origin_id or ""]
         )
         dest_node = (
             _to_stop_node(req.destination_place, "destination", "CUSTOM_DEST", known_ids)
             if has_custom_dest and req.destination_place is not None
-            else graph.stops[req.destination_id]
+            else graph.stops[req.destination_id or ""]
         )
         if haversine_km(origin_node.lat, origin_node.lon, dest_node.lat, dest_node.lon) < 0.1:
             raise HTTPException(
@@ -427,7 +455,12 @@ async def _evaluate_corridor(req: OptimizeRequest, persist: bool) -> OptimizeRes
     else:
         origin_id = req.origin_place.id if req.origin_place else req.origin_id
         dest_id = req.destination_place.id if req.destination_place else req.destination_id
-        if origin_id not in graph.stops or dest_id not in graph.stops:
+        if (
+            not origin_id
+            or not dest_id
+            or origin_id not in graph.stops
+            or dest_id not in graph.stops
+        ):
             raise HTTPException(status_code=404, detail="Unknown origin or destination stop id.")
         if origin_id == dest_id:
             raise HTTPException(status_code=400, detail="Origin and destination must be different.")

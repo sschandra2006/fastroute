@@ -79,7 +79,9 @@ def test_interstate_and_coastal_multimodal_routes() -> None:
     assert resp.status_code == 200
     data = resp.json()
     modes = {r["primary_mode"] for r in data["routes"]}
-    assert {"airplane", "train", "bus"}.issubset(modes)
+    # Without live flight API keys configured in test env, never fabricate synthetic flights
+    assert {"train", "bus"}.issubset(modes)
+    assert "airplane" not in modes
     bus_route = next(r for r in data["routes"] if r["primary_mode"] == "bus")
     # Never clamped to ₹450! Must reflect realistic 1500km interstate bus fare
     assert bus_route["cost"]["total_cost_inr"] >= 2000.0
@@ -362,8 +364,9 @@ def test_madhya_pradesh_to_pondicherry_all_possibilities() -> None:
     assert resp.status_code == 200
     routes = resp.json()["routes"]
     modes = {r["primary_mode"] for r in routes}
-    assert {"airplane", "train", "bus"}.issubset(modes)
-    assert len(routes) >= 6
+    assert {"train", "bus"}.issubset(modes)
+    assert "airplane" not in modes
+    assert len(routes) >= 5
     assert routes[0]["badge"] == "Fastest"
     assert any(r["badge"] == "Cheapest" for r in routes)
     for r in routes:
@@ -396,16 +399,13 @@ def test_jalgaon_to_gandimaisamma_authenticity_no_fake_interstate_bus() -> None:
     assert "car_direct" in ids
     assert "hub_b_sc" in ids
 
-    # En-route hub selection picks Jalgaon/Bhusawal rail & JLG/IXU air instead of Indore detour
+    # En-route hub selection picks Jalgaon/Bhusawal rail instead of Indore detour
     train_opt = next(r for r in routes if r["id"] == "express_train")
-    air_opt = next(r for r in routes if r["id"] == "domestic_flight")
     assert "(JL " in train_opt["name"] or "(BSL " in train_opt["name"]
     assert sum(h["distance_km"] for h in train_opt["hops"]) < 950.0
-    assert "(JLG " in air_opt["name"] or "(IXU " in air_opt["name"]
-    assert sum(h["distance_km"] for h in air_opt["hops"]) < 700.0
+    # Never fabricate synthetic flights when live airline keys are not configured
+    assert "domestic_flight" not in ids
 
-    # Flight must be Fastest and Express Train must be Cheapest
-    assert routes[0]["primary_mode"] == "airplane"
     assert routes[0]["badge"] == "Fastest"
     cheapest = next(r for r in routes if r["badge"] == "Cheapest")
     assert cheapest["primary_mode"] == "train"
@@ -439,3 +439,20 @@ def test_dynamic_open_datasets_load_and_match_real_trains() -> None:
     # Real train check: Jalgaon (21.01, 75.56) -> Secunderabad (17.43, 78.50)
     trains = find_real_trains_between(21.0185, 75.5628, 17.4344, 78.5018, "JL", "SC")
     assert isinstance(trains, list)
+
+
+def test_missing_origin_destination_returns_400_no_hardcoded_defaults() -> None:
+    opt_resp = client.post("/optimize", json={})
+    assert opt_resp.status_code == 400
+    rc_resp = client.post("/ridecheap", json={})
+    assert rc_resp.status_code == 400
+
+
+def test_places_reverse_returns_real_place_not_corridor_stop() -> None:
+    resp = client.get("/places/reverse", params={"lat": 17.5476, "lon": 78.4041})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["place"]["id"] == "CUSTOM"
+    assert 17.54 <= data["place"]["lat"] <= 17.55
+    assert 78.40 <= data["place"]["lon"] <= 78.41
+    assert "alwal" not in data["place"]["name"].lower()

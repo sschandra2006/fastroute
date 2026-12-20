@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { ExternalLink, Navigation, X } from "lucide-react";
 import { formatCostRange, formatDurationRange, sanitizeDeepLink } from "../lib/api";
 import { getHopBookingLinks } from "../lib/bookingLinks";
+import { useI18n } from "../lib/i18n";
 import type { RouteOption } from "../types/api";
 
 interface RouteDetailModalProps {
@@ -27,6 +28,7 @@ export function RouteDetailModal({
   onStartNavigation,
   onOpenRideCategories,
 }: RouteDetailModalProps) {
+  const { t } = useI18n();
   const [copiedHint, setCopiedHint] = useState<string | null>(null);
 
   useEffect(() => {
@@ -116,8 +118,10 @@ export function RouteDetailModal({
         {/* Scrollable Hop-by-Hop Details */}
         <div className="flex-1 space-y-3 overflow-y-auto px-5 py-4">
           <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-            <span>Route Hops (tap hop to zoom map)</span>
-            <span>{Math.round(route.catch_probability * 100)}% reliable</span>
+            <span>{t.routeHopsTitle}</span>
+            <span>
+              {Math.round(route.catch_probability * 100)}% {t.reliable}
+            </span>
           </div>
 
           <div className="space-y-2.5">
@@ -171,13 +175,13 @@ export function RouteDetailModal({
                   <div className="mt-2 flex items-end justify-between gap-2 text-[11px]">
                     <div className="space-y-0.5 text-slate-600">
                       <div>
-                        <span className="font-medium text-slate-500">Arrives:</span>{" "}
+                        <span className="font-medium text-slate-500">{t.arrives}</span>{" "}
                         <span className="font-semibold text-slate-800">
                           {hop.depart_window || hop.depart_time}
                         </span>
                       </div>
                       <div>
-                        <span className="font-medium text-slate-500">Reaches:</span>{" "}
+                        <span className="font-medium text-slate-500">{t.reaches}</span>{" "}
                         <span className="font-semibold text-slate-800">
                           {hop.arrive_window || hop.arrive_time}
                         </span>
@@ -213,6 +217,7 @@ export function RouteDetailModal({
                         const isPrimary =
                           lnk.provider === "irctc" ||
                           lnk.provider === "redbus" ||
+                          lnk.provider === "blablacar" ||
                           lnk.provider === "flights";
                         return (
                           <a
@@ -305,7 +310,7 @@ export function RouteDetailModal({
                     onClick={() => onOpenRideCategories(route.id)}
                     className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
                   >
-                    All 3 Modes
+                    {t.all3Modes}
                   </button>
                 </div>
               </div>
@@ -320,7 +325,7 @@ export function RouteDetailModal({
             onClick={onClose}
             className="flex-1 rounded-xl border border-slate-200 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
           >
-            Back to List
+            {t.backToList}
           </button>
           <button
             type="button"
@@ -330,7 +335,7 @@ export function RouteDetailModal({
             }}
             className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-green-600 py-2.5 text-xs font-bold text-white hover:bg-green-700"
           >
-            <Navigation className="h-3.5 w-3.5" /> Start Navigation
+            <Navigation className="h-3.5 w-3.5" /> {t.startNavigation}
           </button>
         </div>
       </div>

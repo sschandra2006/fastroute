@@ -3,7 +3,16 @@ import type { RouteHop } from "../types/api";
 export interface BookingLink {
   label: string;
   href: string;
-  provider: "irctc" | "confirmtkt" | "redbus" | "rapido" | "uber" | "ola" | "nammayatri" | "flights";
+  provider:
+    | "irctc"
+    | "confirmtkt"
+    | "redbus"
+    | "rapido"
+    | "uber"
+    | "ola"
+    | "nammayatri"
+    | "blablacar"
+    | "flights";
   copyHint?: string;
   copyMessage?: string;
   autoFills?: boolean;
@@ -100,6 +109,18 @@ function buildRapidoUrl(hop: RouteHop): string {
     `&drop_lat=${coords.toLat}&drop_lng=${coords.toLon}` +
     `&pickup_name=${pName}&drop_name=${dName}`
   );
+}
+
+function buildBlaBlaCarUrl(hop: RouteHop): string {
+  const coords = hopCoords(hop);
+  const fn = encodeURIComponent(hop.from_name);
+  const tn = encodeURIComponent(hop.to_name);
+  if (!coords) {
+    return `https://www.blablacar.in/search?fn=${fn}&tn=${tn}`;
+  }
+  const fc = encodeURIComponent(`${coords.fromLat},${coords.fromLon}`);
+  const tc = encodeURIComponent(`${coords.toLat},${coords.toLon}`);
+  return `https://www.blablacar.in/search?fn=${fn}&tn=${tn}&fc=${fc}&tc=${tc}`;
 }
 
 function buildNammaYatriUrl(hop: RouteHop): string {
@@ -204,7 +225,21 @@ export function getHopBookingLinks(hop: RouteHop): BookingLink[] {
     ];
   }
 
-  // Car / Cab / Carpool → Uber, Ola
+  // Carpool / BlaBlaCar → BlaBlaCar India (instead of Uber/Ola)
+  if (mode === "carpool" || svc.includes("blablacar") || svc.includes("carpool")) {
+    return [
+      {
+        label: "BlaBlaCar",
+        href: buildBlaBlaCarUrl(hop),
+        provider: "blablacar",
+        copyHint: hopCopyText,
+        copyMessage: `Copied "${hopCopyText}" — paste it in BlaBlaCar if search fields aren't pre-filled.`,
+        autoFills: false,
+      },
+    ];
+  }
+
+  // Car / Cab → Uber, Ola
   if (mode === "car" || mode === "cab" || svc.includes("cab") || svc.includes("car")) {
     return [
       { label: "Uber", href: buildUberUrl(hop), provider: "uber", autoFills: true },

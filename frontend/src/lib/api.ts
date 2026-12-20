@@ -2,6 +2,7 @@ import type {
   NearestStopsResponse,
   OptimizeRequest,
   OptimizeResponse,
+  PlaceReverseResponse,
   PlaceSearchResponse,
 } from "../types/api";
 
@@ -69,6 +70,19 @@ export async function searchPlaces(
     throw new Error(`Place search error (${res.status})`);
   }
   return (await res.json()) as PlaceSearchResponse;
+}
+
+export async function reverseGeocode(
+  lat: number,
+  lon: number,
+  signal?: AbortSignal,
+): Promise<PlaceReverseResponse> {
+  const params = new URLSearchParams({ lat: String(lat), lon: String(lon) });
+  const res = await fetch(`${API_BASE}/places/reverse?${params.toString()}`, { signal });
+  if (!res.ok) {
+    throw new Error(`Reverse geocode error (${res.status})`);
+  }
+  return (await res.json()) as PlaceReverseResponse;
 }
 
 export async function fetchNearestStop(

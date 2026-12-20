@@ -1,5 +1,6 @@
 import { X } from "lucide-react";
 import { useEffect, useState } from "react";
+import { useI18n } from "../lib/i18n";
 
 export type Meridiem = "AM" | "PM";
 
@@ -67,6 +68,7 @@ interface DepartModalProps {
 }
 
 export function DepartModal({ open, value, onApply, onClose }: DepartModalProps) {
+  const { t } = useI18n();
   const [todayStr, setTodayStr] = useState(() => formatLocalDateStr(new Date()));
   const [draftDate, setDraftDate] = useState("");
   const [draftTime, setDraftTime] = useState("");
@@ -125,10 +127,8 @@ export function DepartModal({ open, value, onApply, onClose }: DepartModalProps)
       <div className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl">
         <div className="flex items-center justify-between border-b border-slate-100 pb-3">
           <div>
-            <h2 className="text-sm font-bold text-slate-900">Plan Departure</h2>
-            <p className="text-[11px] text-slate-600">
-              Adjusts ETA &amp; rush-hour / night ride fares
-            </p>
+            <h2 className="text-sm font-bold text-slate-900">{t.planDeparture}</h2>
+            <p className="text-[11px] text-slate-600">{t.departSubtitle}</p>
           </div>
           <button
             type="button"
@@ -146,7 +146,7 @@ export function DepartModal({ open, value, onApply, onClose }: DepartModalProps)
               htmlFor="depart-date-input"
               className="mb-1 block text-[11px] font-semibold text-slate-600"
             >
-              Date
+              {t.dateLabel}
             </label>
             <input
               id="depart-date-input"
@@ -166,7 +166,7 @@ export function DepartModal({ open, value, onApply, onClose }: DepartModalProps)
               htmlFor="depart-time-input"
               className="mb-1 block text-[11px] font-semibold text-slate-600"
             >
-              Time (hh:mm)
+              {t.timeLabel} (hh:mm)
             </label>
             <div className="flex items-center gap-1.5">
               <input
@@ -231,14 +231,14 @@ export function DepartModal({ open, value, onApply, onClose }: DepartModalProps)
             }}
             className="flex-1 rounded-xl border border-slate-200 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
           >
-            Reset to Now
+            {t.resetToNow}
           </button>
           <button
             type="button"
             onClick={handleApply}
             className="flex-1 rounded-xl bg-green-600 py-2 text-xs font-semibold text-white hover:bg-green-700"
           >
-            Apply
+            {t.apply}
           </button>
         </div>
       </div>

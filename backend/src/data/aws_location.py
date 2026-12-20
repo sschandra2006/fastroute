@@ -39,19 +39,24 @@ def _get_loc_client(service: str, region: str) -> Any:
 
 def _search_places_sync(
     query: str,
-    bias_lat: float,
-    bias_lon: float,
+    bias_lat: float | None,
+    bias_lon: float | None,
     settings: Settings,
 ) -> list[PlacePoint]:
     try:
         client = _get_loc_client("geo-places", settings.aws_region)
-        resp = client.search_text(
-            QueryText=query,
-            BiasPosition=[bias_lon, bias_lat],
-            Filter={"IncludeCountries": ["IND"]},
-            MaxResults=5,
-            Language="en",
-        )
+        req_kwargs: dict[str, object] = {
+            "QueryText": query,
+            "BiasPosition": (
+                [bias_lon, bias_lat]
+                if bias_lat is not None and bias_lon is not None
+                else [78.9629, 20.5937]
+            ),
+            "Filter": {"IncludeCountries": ["IND"]},
+            "MaxResults": 5,
+            "Language": "en",
+        }
+        resp = client.search_text(**req_kwargs)
         out: list[PlacePoint] = []
         for item in resp.get("ResultItems", []):
             pos = item.get("Position") or []
@@ -91,13 +96,58 @@ def _search_places_sync(
 async def search_aws_places(
     query: str,
     settings: Settings,
-    bias_lat: float = 20.5937,
-    bias_lon: float = 78.9629,
+    bias_lat: float | None = None,
+    bias_lon: float | None = None,
 ) -> list[PlacePoint]:
     """Search Indian places via Amazon Location geo-places SearchText."""
     if not settings.aws_use_location:
         return []
     return await asyncio.to_thread(_search_places_sync, query, bias_lat, bias_lon, settings)
+
+
+def _reverse_geocode_sync(
+    lat: float,
+    lon: float,
+    settings: Settings,
+) -> PlacePoint | None:
+    try:
+        client = _get_loc_client("geo-places", settings.aws_region)
+        resp = client.reverse_geocode(
+            QueryPosition=[lon, lat],
+            MaxResults=1,
+            Language="en",
+        )
+        items = resp.get("ResultItems", [])
+        if not items:
+            return None
+        item = items[0]
+        title = str(item.get("Title") or "").strip()
+        addr_obj = item.get("Address") or {}
+        locality = str(addr_obj.get("Locality") or addr_obj.get("District") or "").strip()
+        label = str(addr_obj.get("Label") or title).strip()
+        name = (title.split(",")[0].strip() if "," in title else title) or locality
+        if not name:
+            return None
+        return PlacePoint(
+            id="CUSTOM",
+            name=name[:120],
+            lat=round(lat, 5),
+            lon=round(lon, 5),
+            address=(label or name)[:256],
+        )
+    except (BotoCoreError, ClientError, KeyError, TypeError, ValueError):
+        return None
+
+
+async def reverse_geocode_aws(
+    lat: float,
+    lon: float,
+    settings: Settings,
+) -> PlacePoint | None:
+    """Reverse-geocode live GPS coordinates via Amazon Location geo-places ReverseGeocode."""
+    if not settings.aws_use_location:
+        return None
+    return await asyncio.to_thread(_reverse_geocode_sync, lat, lon, settings)
 
 
 def _extract_toll_inr(summary: dict[str, object], dist_km: float) -> float:

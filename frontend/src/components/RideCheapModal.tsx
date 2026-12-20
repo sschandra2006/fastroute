@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Bike, Car, ExternalLink, X } from "lucide-react";
 import { formatCostRange, sanitizeDeepLink } from "../lib/api";
+import { useI18n } from "../lib/i18n";
 import type { RideCategoryGroup } from "../types/api";
 
 interface RideCheapModalProps {
@@ -25,6 +26,7 @@ export function RideCheapModal({
   groups,
   onClose,
 }: RideCheapModalProps) {
+  const { t } = useI18n();
   const [copiedNote, setCopiedNote] = useState<string | null>(null);
 
   useEffect(() => {
@@ -58,10 +60,10 @@ export function RideCheapModal({
         <div className="flex items-center justify-between border-b border-slate-100 pb-3">
           <div>
             <h2 id="ride-categories-title" className="text-base font-bold text-slate-900">
-              Ride Categories
+              {t.rideCategories}
             </h2>
             <p className="text-xs text-slate-500">
-              {isDirect ? "Door-to-door" : "Last-mile transfer"}:{" "}
+              {isDirect ? t.doorToDoor : t.lastMileTransfer}:{" "}
               {pickupName.split(" (")[0]} → {destinationName.split(" (")[0]}
             </p>
           </div>

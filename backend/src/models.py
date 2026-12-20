@@ -228,11 +228,18 @@ class SwitchDecision(BaseModel):
     fallback_ridecheap: RideCheapQuote | None = None
 
 
-class OptimizeRequest(BaseModel):
-    """User journey parameters supporting both benchmark stops and arbitrary custom places."""
+class PlaceReverseResponse(BaseModel):
+    """Reverse-geocoded live GPS coordinates resolved via AWS/Google/OSM."""
 
-    origin_id: str = "GDK"
-    destination_id: str = "GDM"
+    provider: str
+    place: PlacePoint
+
+
+class OptimizeRequest(BaseModel):
+    """User journey parameters supporting arbitrary custom places and benchmark stop IDs."""
+
+    origin_id: str | None = None
+    destination_id: str | None = None
     origin_place: PlacePoint | None = None
     destination_place: PlacePoint | None = None
     trunk_ticket_paid: float = Field(default=430.0, ge=0.0, le=5000.0)
@@ -246,8 +253,8 @@ class OptimizeRequest(BaseModel):
 class RideCheapRequest(BaseModel):
     """Direct quote request between a transfer stop and destination."""
 
-    pickup_id: str = "ALWL"
-    destination_id: str = "GDM"
+    pickup_id: str | None = None
+    destination_id: str | None = None
     luggage_mode: bool = False
     night_safety: bool = False
     departure_time: str | None = Field(default=None, max_length=64)

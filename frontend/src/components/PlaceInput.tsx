@@ -6,7 +6,7 @@ interface PlaceInputProps {
   id: string;
   label: string;
   placeholder: string;
-  value: PlacePoint;
+  value: PlacePoint | null;
   biasLocation?: { lat: number; lon: number } | null;
   onSelect: (place: PlacePoint) => void;
 }
@@ -19,7 +19,7 @@ export function PlaceInput({
   biasLocation,
   onSelect,
 }: PlaceInputProps) {
-  const [text, setText] = useState(value.name);
+  const [text, setText] = useState(value?.name ?? "");
   const [open, setOpen] = useState(false);
   const [results, setResults] = useState<PlacePoint[]>([]);
   const [loading, setLoading] = useState(false);
@@ -29,26 +29,26 @@ export function PlaceInput({
   const listboxId = `${id}-listbox`;
 
   useEffect(() => {
-    setText(value.name);
-  }, [value.name]);
+    setText(value?.name ?? "");
+  }, [value?.name]);
 
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
       if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
         setOpen(false);
-        setText(value.name);
+        setText(value?.name ?? "");
       }
     };
     document.addEventListener("mousedown", handleOutside);
     return () => document.removeEventListener("mousedown", handleOutside);
-  }, [value.name]);
+  }, [value?.name]);
 
   useEffect(() => {
     if (!open) return;
     const trimmed = text.trim();
-    const isPinnedLabel = value.id === "CUSTOM" && trimmed.startsWith("Pinned (");
+    const isPinnedLabel = value?.id === "CUSTOM" && trimmed.startsWith("Pinned (");
     const query =
-      (trimmed === value.name && value.id !== "CUSTOM") || isPinnedLabel ? "" : trimmed;
+      (value && trimmed === value.name && value.id !== "CUSTOM") || isPinnedLabel ? "" : trimmed;
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
       setLoading(true);
@@ -73,7 +73,7 @@ export function PlaceInput({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [text, open, value.name, value.id, biasLocation]);
+  }, [text, open, value?.name, value?.id, biasLocation]);
 
   const selectPlace = (place: PlacePoint) => {
     onSelect(place);
@@ -89,7 +89,7 @@ export function PlaceInput({
       onBlur={(e) => {
         if (!wrapRef.current?.contains(e.relatedTarget as Node | null)) {
           setOpen(false);
-          setText(value.name);
+          setText(value?.name ?? "");
         }
       }}
     >
@@ -115,7 +115,7 @@ export function PlaceInput({
         onKeyDown={(e) => {
           if (e.key === "Escape") {
             setOpen(false);
-            setText(value.name);
+            setText(value?.name ?? "");
           } else if (e.key === "ArrowDown" && results.length > 0) {
             e.preventDefault();
             setOpen(true);
