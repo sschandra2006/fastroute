@@ -231,11 +231,18 @@ export function App() {
           <span className="h-1 w-9 rounded-full bg-slate-300" />
         </div>
 
-        {/* Compact Single-Line Typographic Header (No icon/logo) */}
+        {/* Compact Single-Line Header with Logo */}
         <header className="flex items-center justify-between border-b border-slate-100 px-3 py-1.5 sm:px-4 sm:py-2">
-          <h1 className="flex items-baseline gap-1 text-base font-extrabold tracking-tight leading-none sm:text-lg">
-            <span className="text-green-600">Fast</span>
-            <span className="text-slate-950">Route</span>
+          <h1 className="flex items-center gap-1.5 text-base font-extrabold tracking-tight leading-none sm:text-lg">
+            <img
+              src="/logo.svg"
+              alt="FastRoute logo"
+              className="h-6 w-6 shrink-0 sm:h-7 sm:w-7"
+            />
+            <span className="flex items-baseline gap-1">
+              <span className="text-green-600">Fast</span>
+              <span className="text-slate-950">Route</span>
+            </span>
           </h1>
 
           <div className="flex items-center gap-1 sm:gap-1.5">

@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="rf-seg-1" x1="11" y1="47" x2="26" y2="29" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#09c3ee" />
+      <stop offset="100%" stop-color="#29c5ec" />
+    </linearGradient>
+    <linearGradient id="rf-seg-2" x1="26" y1="29" x2="39" y2="38" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#29c5ec" />
+      <stop offset="100%" stop-color="#24c39a" />
+    </linearGradient>
+    <linearGradient id="rf-seg-3" x1="38" y1="38" x2="54" y2="17" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1fc399" />
+      <stop offset="100%" stop-color="#38c9a8" />
+    </linearGradient>
+  </defs>
+
+  <!-- Crisp dark outline halo matching the source mark -->
+  <g stroke="#0f1c22" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M11 47 L26 28.5 L39 38 L52.5 18.5" stroke-width="11" />
+    <path d="M43 16 H54.5 V27.5" stroke-width="10.5" />
+    <circle cx="11" cy="47" r="8.2" fill="#0f1c22" stroke="none" />
+    <circle cx="26" cy="28.5" r="8.2" fill="#0f1c22" stroke="none" />
+    <circle cx="39" cy="38" r="8.2" fill="#0f1c22" stroke="none" />
+  </g>
+
+  <!-- Route segments -->
+  <line x1="11" y1="47" x2="26" y2="28.5" stroke="url(#rf-seg-1)" stroke-width="6.2" stroke-linecap="round" />
+  <line x1="26" y1="28.5" x2="39" y2="38" stroke="url(#rf-seg-2)" stroke-width="5.6" stroke-linecap="round" />
+  <line x1="39" y1="38" x2="52.5" y2="18.5" stroke="url(#rf-seg-3)" stroke-width="6.4" stroke-linecap="round" />
+
+  <!-- Arrowhead -->
+  <path
+    d="M43 16 H54.5 V27.5"
+    stroke="#34c8a6"
+    stroke-width="6"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+
+  <!-- Route nodes -->
+  <circle cx="11" cy="47" r="5.6" fill="#09c3ee" />
+  <circle cx="39" cy="38" r="5.6" fill="#20c499" />
+  <circle cx="26" cy="28.5" r="5.8" fill="#ff9d00" />
+</svg>
