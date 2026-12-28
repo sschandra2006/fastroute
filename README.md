@@ -1,5 +1,11 @@
 # Fast Route (`fastroute`) + RideCheap
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Demo Video](https://img.shields.io/badge/Demo-YouTube_(<3_min)-FF0000?logo=youtube&logoColor=white)](https://youtu.be/iKd4tBimenY)
+[![AWS](https://img.shields.io/badge/AWS-Location_%7C_DynamoDB_%7C_S3_%7C_SAM-232F3E?logo=amazonaws&logoColor=white)](template.yaml)
+[![Hackathon](https://img.shields.io/badge/WeMakeDevs_x_AWS-Winter_Hacks_2026-00A1C9)](https://github.com/sschandra2006/fastroute)
+[![Tests](https://img.shields.io/badge/Tests-135_pytest_%7C_17_Vitest_%7C_6_E2E-brightgreen)](#running-tests--verification)
+
 **An AWS-powered, winter-ready multi-modal Indian transit optimizer** covering **Bus, Metro, MMTS, Rail, Flight, Coastal Ferry/Ship, Walk, BlaBlaCar Carpool, and Ride-Hailing (Rapido, Uber, Ola, Namma Yatri)** — built to help commuters compare real-time routes, weather/fog delays, air quality (AQI), and realistic cost & time ranges in one clean, mobile-first web app.
 
 > **Demo Video (< 3 min):** https://youtu.be/iKd4tBimenY  
@@ -245,3 +251,8 @@ fastroute/
 * **Frameworks:** FastAPI, Mangum, Pydantic, React, Vite, Tailwind CSS, MapLibre GL JS, Three.js, Lucide React.
 * **RideCheap Disclaimer:** `"Traffic-Adjusted Tariff Estimate"` indicates formula-based estimates using live traffic durations; `"ONDC Hook Ready"` indicates adapter-ready formatting for ONDC mobility providers.
 * **Security:** Never commit `.env` or API keys to a public repository.
+
+
+## License
+
+MIT License — see [LICENSE](LICENSE).
